@@ -16,8 +16,9 @@ import { getPeriodValue, isAnyDateInPeriod, parsePeriodSearchParams, type Period
 import type { FeedbackState } from "@/features/shared/types";
 import { clearViewPreference, loadViewPreference, preferenceRecord, preferenceText, saveViewPreference } from "@/features/shared/view-preferences";
 import { calculateInvoiceCycleForReferenceMonth, generateFutureInvoicesForCard } from "@/features/invoices/auto-invoices";
+import { PluggyInvoicePreviewPanel } from "@/features/invoices/components/pluggy-invoice-preview";
 import { archiveInvoice, createInvoice, listInvoiceCards, listInvoices, registerInvoicePayment, updateInvoice } from "@/features/invoices/queries";
-import { emptyInvoiceForm, invoiceToFormValues, type InvoiceCard, type InvoiceFormValues, type InvoiceRow } from "@/features/invoices/types";
+import { emptyInvoiceForm, invoiceOutstanding, invoiceToFormValues, summarizeInvoiceBalances, type InvoiceCard, type InvoiceFormValues, type InvoiceRow } from "@/features/invoices/types";
 import { InsufficientCashModal, LinkedEntryModal } from "@/features/linked-entries/components";
 import { checkCashAvailabilityForPayment, createLinkedEntry, logPaymentContinuedWithoutSufficientEntry } from "@/features/linked-entries/queries";
 import type { CashAvailability, LinkedEntryContext, LinkedEntryFormValues } from "@/features/linked-entries/types";
@@ -89,13 +90,7 @@ export function InvoicesCrud() {
     });
   }, [cardFilter, cards, periodInvoices, search, statusFilter]);
 
-  const summary = useMemo(() => {
-    const openTotal = periodInvoices.filter((i) => i.status === "open" || i.status === "closed").reduce((s, i) => s + Number(i.total_amount), 0);
-    const overdueTotal = periodInvoices.filter((i) => i.status === "overdue").reduce((s, i) => s + Number(i.total_amount), 0);
-    const paidThisMonth = periodInvoices.filter((i) => i.status === "paid").reduce((s, i) => s + Number(i.paid_amount), 0);
-    const nextDue = periodInvoices.filter((i) => i.status !== "paid" && i.status !== "cancelled").sort((a, b) => a.due_date.localeCompare(b.due_date))[0];
-    return { openTotal, overdueTotal, paidThisMonth, nextDue };
-  }, [periodInvoices]);
+  const summary = useMemo(() => summarizeInvoiceBalances(periodInvoices), [periodInvoices]);
 
   useEffect(() => {
     if (process.env.NODE_ENV !== "development" || loading) return;
@@ -436,11 +431,12 @@ export function InvoicesCrud() {
       <CrudFeedback feedback={feedback} />
       <PeriodFilter value={period} onChange={setPeriod} syncUrl />
       <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Faturas abertas" value={formatCurrency(summary.openTotal)} helper="Abertas ou fechadas." tone="warning" />
-        <StatCard label="Faturas atrasadas" value={formatCurrency(summary.overdueTotal)} helper="Maior risco." tone="danger" />
-        <StatCard label="Pago no período" value={formatCurrency(summary.paidThisMonth)} helper="Faturas pagas no período filtrado." tone="success" />
-        <StatCard label="Próximo vencimento" value={summary.nextDue ? formatDate(summary.nextDue.due_date) : "-"} helper={summary.nextDue ? formatCurrency(Number(summary.nextDue.total_amount)) : "Sem fatura aberta."} tone="info" />
+        <StatCard label="Saldo em aberto" value={formatCurrency(summary.openTotal)} helper="Inclui faturas pagas parcialmente." tone="warning" />
+        <StatCard label="Saldo atrasado" value={formatCurrency(summary.overdueTotal)} helper="Faturas marcadas como atrasadas." tone="danger" />
+        <StatCard label="Pago nas faturas do período" value={formatCurrency(summary.paidAmount)} helper="Inclui pagamentos parciais." tone="success" />
+        <StatCard label="Próximo vencimento" value={summary.nextDue ? formatDate(summary.nextDue.due_date) : "-"} helper={summary.nextDue ? `${formatCurrency(invoiceOutstanding(summary.nextDue))} em aberto` : "Sem fatura aberta."} tone="info" />
       </section>
+      <PluggyInvoicePreviewPanel period={period} />
       <SectionCard title="Filtros">
         <div className="grid gap-3 md:grid-cols-3">
           <input className={inputClassName} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por cartão ou mês" />
@@ -515,6 +511,7 @@ export function InvoicesCrud() {
                             <th className="px-4 py-3">Vencimento</th>
                             <th className="px-4 py-3">Total</th>
                             <th className="px-4 py-3">Pago</th>
+                            <th className="px-4 py-3">Saldo</th>
                             <th className="px-4 py-3">Status</th>
                             <th className="px-4 py-3 text-right">Ações</th>
                           </tr>
@@ -531,6 +528,7 @@ export function InvoicesCrud() {
                               <td className="px-4 py-3 text-ink-600">{formatDate(invoice.due_date)}</td>
                               <td className="px-4 py-3 text-ink-950">{formatCurrency(Number(invoice.total_amount))}</td>
                               <td className="px-4 py-3 text-ink-600">{formatCurrency(Number(invoice.paid_amount))}</td>
+                              <td className="px-4 py-3 text-ink-600">{formatCurrency(invoiceOutstanding(invoice))}</td>
                               <td className="px-4 py-3 text-ink-600">{optionLabel(invoiceStatusOptions, invoice.status)}</td>
                               <td className="px-4 py-3">
                                 <div className="flex flex-wrap justify-end gap-2">

@@ -280,7 +280,7 @@ export function InboxMovementRow({
                     type="radio"
                     name={`${id}-candidate`}
                     className="mt-1 shrink-0"
-                    disabled={disabled}
+                    disabled={disabled || candidate.invoiceCycleConflict}
                     checked={selected === `${candidate.table}:${candidate.id}`}
                     onChange={() => {
                       setSelected(`${candidate.table}:${candidate.id}`);
@@ -343,7 +343,7 @@ export function InboxMovementRow({
                 </ActionButton>
                 <ActionButton
                   variant="secondary"
-                  disabled={disabled}
+                  disabled={disabled || row.candidates.some((candidate) => candidate.invoiceCycleConflict)}
                   onClick={() => {
                     setCreateNew(true);
                     setSelected("");

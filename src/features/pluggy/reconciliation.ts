@@ -124,17 +124,15 @@ export function validateReview(
   if (input.state === "reconciled") {
     if (
       row.bankStatus !== "POSTED" ||
-      row.kind === "invoice_payment" ||
-      row.kind === "card_credit"
+      !["expense", "income"].includes(row.kind)
     )
-      throw new Error("Pagamento, estorno ou pendência deve permanecer como referência.");
-    if (
-      !row.candidates.some(
-        (candidate) =>
-          candidate.id === input.targetId && candidate.table === input.target,
-      )
-    )
-      throw new Error("Correspondência inválida; atualize a prévia.");
+      throw new Error("Pagamento, componente de fatura, estorno ou pendência deve permanecer como referência.");
+    const candidate = row.candidates.find(
+      (candidate) => candidate.id === input.targetId && candidate.table === input.target,
+    );
+    if (!candidate) throw new Error("Correspondência inválida; atualize a prévia.");
+    if (candidate.invoiceCycleConflict)
+      throw new Error("Vencimento da fatura divergente. Confira os dois ciclos antes de vincular.");
   } else if (input.targetId || input.target)
     throw new Error("Vínculo exige conciliação explícita.");
   return {

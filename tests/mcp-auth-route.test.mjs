@@ -216,6 +216,16 @@ function registerTests() {
     assertChallenge(denied,"insufficient_scope",["mcp:read","mcp:write"]);
     const blocked = status(await call(prepare,{ items: [{ ...selected, action: "create", ownership: "family", confirmOrdinaryMovement: true }] }));
     assert.equal(blocked.confirmationId, null);
+    movements[0].bankStatus = "POSTED";
+    const oldDraft = status(await call(prepare, { items: [{ ...selected, action: "create", ownership: "family", confirmOrdinaryMovement: true }] }));
+    assert.ok(oldDraft.confirmationId);
+    movements[0].kind = "invoice_payment";
+    const stale = await call(confirm, { confirmationId: oldDraft.confirmationId, confirmationText: "CONFIRMO CONCILIAR" });
+    assert.equal(stale.result.isError, true);
+    assert.match(stale.result.content[0].text, /ciclo da fatura mudou/);
+    assert.equal(writes, 0);
+    assert.equal(status(await call(prepare, { items: [selected] })).confirmationId, null);
+    movements[0].kind = "expense";
     const proposed = status(await call(prepare,{ items: [selected] }));
     const approved = { confirmationId: proposed.confirmationId, confirmationText: "CONFIRMO CONCILIAR" };
     assert.equal(lookup.get(proposed.confirmationId).arguments.items[0].classification.ownership, null);

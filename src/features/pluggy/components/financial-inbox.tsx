@@ -879,6 +879,7 @@ export function FinancialInbox({
                     <option value="expense">Compras / despesas</option>
                     <option value="income">Receitas / créditos</option>
                     <option value="invoice_payment">Pagamentos de fatura</option>
+                    <option value="card_bill_component">Saldos e encargos de fatura</option>
                     <option value="card_credit">Créditos / estornos de cartão</option>
                     <option value="unknown">Não identificados</option>
                   </select>

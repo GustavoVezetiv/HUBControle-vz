@@ -51,7 +51,9 @@ export type PluggySnapshot = {
   item: Raw;
   accounts: Raw[];
   transactions: Raw[];
-  bills: { accountId: string; raw: Raw }[];
+  // Card movements fetched exclusively to compose a recent bill, outside the requested period.
+  invoiceContext?: Raw[];
+  bills: { accountId: string; raw: Raw; observedAt?: string }[];
   receipts: { resource: string; count: number }[];
   warnings: string[];
   complete: boolean;

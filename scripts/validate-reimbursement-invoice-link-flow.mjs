@@ -6,31 +6,24 @@ import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
 
-const sourcePath = path.resolve("src/features/reimbursements/queries.ts");
-let source = fs.readFileSync(sourcePath, "utf8");
+const modules = new Map();
+function load(sourcePath) {
+  if (modules.has(sourcePath)) return modules.get(sourcePath).exports;
+  const sourceModule = { exports: {} };
+  modules.set(sourcePath, sourceModule);
+  const compiled = ts.transpileModule(fs.readFileSync(sourcePath, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const requireSource = (specifier) => {
+    if (specifier.startsWith("@/")) return load(path.resolve("src", `${specifier.slice(2)}.ts`));
+    if (specifier.startsWith(".")) return load(path.resolve(path.dirname(sourcePath), `${specifier}.ts`));
+    throw new Error(`Unexpected module in isolated validation: ${specifier}`);
+  };
+  vm.runInNewContext(compiled, { console, module: sourceModule, exports: sourceModule.exports, require: requireSource }, { filename: sourcePath });
+  return sourceModule.exports;
+}
 
-source = source
-  .replace(/import type [^;]+;\r?\n/g, "")
-  .replace(/export /g, "");
-
-source += "\nmodule.exports = { generateLinkedEntryFromReimbursement, recalculateInvoiceTotal };";
-
-const compiled = ts.transpileModule(source, {
-  compilerOptions: {
-    module: ts.ModuleKind.CommonJS,
-    target: ts.ScriptTarget.ES2020,
-  },
-}).outputText;
-
-const sandbox = {
-  console,
-  module: { exports: {} },
-  exports: {},
-};
-
-vm.runInNewContext(compiled, sandbox, { filename: sourcePath });
-
-const { generateLinkedEntryFromReimbursement } = sandbox.module.exports;
+const { generateLinkedEntryFromReimbursement } = load(path.resolve("src/features/reimbursements/queries.ts"));
 
 async function main() {
   const db = {
@@ -224,6 +217,16 @@ class QueryBuilder {
     return this;
   }
 
+  is(column, value) {
+    this.filters.push({ column, value, nullable: true });
+    return this;
+  }
+
+  neq(column, value) {
+    this.filters.push({ column, value, negate: true });
+    return this;
+  }
+
   single() {
     this.singleMode = true;
     return this.execute();
@@ -269,7 +272,10 @@ class QueryBuilder {
   }
 
   matches(row) {
-    return this.filters.every((filter) => row[filter.column] === filter.value);
+    return this.filters.every(({ column, value, nullable, negate }) => {
+      const actual = nullable ? row[column] ?? null : row[column];
+      return negate ? actual !== value : actual === value;
+    });
   }
 
   formatRows(rows) {

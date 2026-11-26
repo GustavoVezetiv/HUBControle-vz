@@ -227,6 +227,45 @@ O período padrão de 45 dias foi mantido, agora com atalhos Este mês e Último
 dias. O resultado discrimina movimentos novos/atualizados da origem e preservação
 dos registros já existentes; consultar não significa importar para o financeiro.
 
+### Faturas do cartão e conciliação
+
+Em **Cartões → Faturas → Prévia de faturas do Meu Pluggy**, a consulta `GET
+/api/pluggy/invoices` compara o backup privado com as faturas do proprietário no
+Hub. O painel mostra fechamento, vencimento, total informado, pagamentos
+atribuídos ao ciclo, saldo, compras identificadas, juros, IOF, outros encargos,
+saldo anterior e saldo financiado quando há evidência. Se só houver vencimento
+da conta para um ciclo futuro, a prévia fica provisória até o banco informar a
+fatura. O saldo genérico da conta de crédito pode ser limite usado no Open
+Finance, então o painel deixa o total provisório em aberto.
+
+A coleta lê todas as páginas de `/bills` por cartão. A consulta paginada de
+movimentações de cartão pode buscar o contexto dos dois ciclos fechados recentes
+em uma janela de até 120 dias, fora da janela solicitada quando necessário.
+Esse contexto permanece no backup e fora do staging. Projeções usam a versão
+mais recente observada de cada fatura pela chave conexão/cartão/ID externo e
+mantêm faturas históricas quando uma coleta posterior deixa de enviá-las.
+
+Os pagamentos estruturados podem aparecer na própria fatura ou na seguinte.
+A data do pagamento é comparada com esses dois vencimentos, com tolerância de
+sete dias e atribuição somente quando houver uma única correspondência. IDs
+repetidos não aumentam o total pago. Pagamentos sem ciclo claro ficam para
+revisão e podem deixar o saldo indeterminado. O débito na conta e o crédito no
+cartão ficam como evidências e não são somados ao pagamento estruturado.
+Encargos estruturados têm prioridade sobre o mesmo componente identificado nas
+movimentações. Linhas informativas e agregadas ficam fora da soma dos encargos.
+O saldo da fatura anterior é mostrado como referência do ciclo anterior, sem
+ser adicionado ao total informado no ciclo atual.
+
+O cartão oficial é sugerido por instituição e final, ou por instituição quando
+há um único cartão em cada origem e não há finais conflitantes. A comparação
+exige o mesmo vencimento. Divergência de dia, vínculo ambíguo ou diferença em
+fatura quitada exige revisão. A sincronização atualiza a prévia, sem registrar
+compras, pagamentos ou valores nas faturas oficiais. Compras com origem ligada
+a outro ciclo também ficam em revisão na Caixa de Entrada. As faturas, os IDs
+e os vínculos de reembolsos do Hub permanecem no fluxo existente.
+
+Leituras de referência e limitações do provedor. [Faturas e pagamentos](https://v2.docs.pluggy.ai/pt/docs/products/credit-card-bills) · [Contas de cartão](https://docs.pluggy.ai/en/docs/products/accounts) · [Movimentações e parcelas](https://docs.pluggy.ai/en/docs/products/credit-card-installments).
+
 O histórico Organizze oficial possui 1.555 movimentações, 110 categorias e 20 tags,
 com período solicitado até 22/10/2026. Ele é lido do arquivo, agora com os registros
 mais recentes primeiro. A consulta real a `/api/organizze/preview?action=extract`

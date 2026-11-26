@@ -9,7 +9,7 @@ import {
 } from "./admin";
 import { signMcpIntent, verifyMcpIntent } from "./security";
 import { pluggyConfig } from "../pluggy/config";
-import { pluggyDashboard } from "../pluggy/service";
+import { pluggyDashboard, type PluggyDashboard } from "../pluggy/service";
 import { validateReview } from "../pluggy/reconciliation";
 import { lastSyncReport } from "../pluggy/sync-report";
 import { institutions, type InboxReview } from "../pluggy/types";
@@ -538,7 +538,12 @@ export async function runImportWrite(name: string, args: Args, ctx: Context) {
     )
       throw new Error("Proposta inválida ou de outro proprietário.");
     const { items, organizzeBackupId } = proposal.arguments as {
-      items: { source: string }[];
+      items: {
+        source: string;
+        sourceKey?: string;
+        create?: { target?: string; invoiceDueDate?: string | null } | null;
+        link?: { target: string; id: string } | null;
+      }[];
       organizzeBackupId?: string;
     };
     if (
@@ -558,6 +563,20 @@ export async function runImportWrite(name: string, args: Args, ctx: Context) {
         throw new Error(
           "Há dados novos aguardando atualização da Caixa de Entrada. Atualize a entrada e prepare outra proposta.",
         );
+      for (const item of items) {
+        const { link } = item;
+        if (item.source !== "pluggy" || (!item.create && !link)) continue;
+        const row = dashboard.movements.find((movement) => movement.sourceKey === item.sourceKey);
+        if (
+          !row || !["expense", "income"].includes(row.kind) ||
+          (item.create?.target === "credit_card_transactions" &&
+            (row.invoiceId || item.create.invoiceDueDate) &&
+            (!item.create.invoiceDueDate || item.create.invoiceDueDate !== pluggyBillDueDate(dashboard, row))) ||
+          (link && !row.candidates.some((candidate) =>
+            candidate.table === link.target && candidate.id === link.id && !candidate.invoiceCycleConflict,
+          ))
+        ) throw new Error("A origem ou o ciclo da fatura mudou. Confira a Caixa de Entrada e prepare outra proposta.");
+      }
     }
     if (
       proposal.status === "pending" &&
@@ -702,6 +721,8 @@ async function preparePluggy(
     );
   if (row.review.targetId)
     throw new Error("Origem já vinculada a um lançamento financeiro.");
+  if (item.action === "classify" && !["expense", "income"].includes(row.kind))
+    throw new Error("Este componente precisa ser conferido na fatura ou mantido como referência.");
   const categoryId =
     item.categoryId === undefined
       ? row.review.reviewed
@@ -789,22 +810,14 @@ async function preparePluggy(
         .maybeSingle();
       if (invoice.error || !invoice.data || invoice.data.status !== "open")
         throw new Error("Escolha uma fatura aberta do cartão informado.");
-      const dueDate = invoice.data.due_date;
-      if (
-        row.invoiceId &&
-        !dashboard.bills.some(
-          (bill) =>
-            bill.institutionId === row.institutionId &&
-            bill.accountId === row.accountId &&
-            bill.id === row.invoiceId &&
-            bill.dueDate === dueDate,
-        )
-      )
+      const invoiceDueDate = pluggyBillDueDate(dashboard, row);
+      if (row.invoiceId && invoiceDueDate !== invoice.data.due_date)
         throw new Error("Vencimento da fatura Pluggy divergente ou indisponível.");
       create = {
         tool: "hub_create_transaction",
         target: "credit_card_transactions",
         invoiceVersion: invoice.data.updated_at,
+        invoiceDueDate,
         args: {
           ...common,
           description,
@@ -871,6 +884,13 @@ async function preparePluggy(
         ) ?? null,
     },
   };
+}
+
+function pluggyBillDueDate(dashboard: PluggyDashboard, row: PluggyDashboard["movements"][number]) {
+  if (!row.invoiceId) return null;
+  return dashboard.bills.find((bill) =>
+    bill.institutionId === row.institutionId && bill.accountId === row.accountId && bill.id === row.invoiceId,
+  )?.dueDate || null;
 }
 
 async function readLinkVersion(

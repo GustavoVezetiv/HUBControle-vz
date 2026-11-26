@@ -5,6 +5,7 @@ import type { PluggySnapshot } from "./types";
 import { institutions } from "./types";
 import { identifyBank, matchConfidence } from "../imports/bank-identity";
 import { merchantMetadata } from "./merchants";
+import { billAdjustmentLabels, classifyBillMovement } from "./bill-movement";
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const object = (value: unknown): Raw =>
@@ -22,6 +23,10 @@ export function buildPluggyPreview(
   history: OrganizzeHistory | null,
 ) {
   if (refs.ownerId !== snapshot.ownerId) throw new Error("Referências de outro usuário.");
+  const externalDueDates = new Map(snapshot.bills.map(({ accountId, raw }) => [
+    `${accountId}:${str(raw.id)}`, str(raw.dueDate).slice(0, 10),
+  ]));
+  const localDueDates = new Map(refs.invoices.map((invoice) => [invoice.id, invoice.due_date]));
   const accounts = snapshot.accounts.map((raw) => ({
     id: str(raw.id),
     name: str(raw.name),
@@ -39,22 +44,25 @@ export function buildPluggyPreview(
     const date = str(raw.date).slice(0, 10);
     const direction = str(raw.type);
     const operationType = str(raw.operationType);
+    const invoiceId = str(credit.billId) || null;
+    const invoiceDueDate = invoiceId ? externalDueDates.get(`${raw.accountId}:${invoiceId}`) : null;
+    const billComponent = classifyBillMovement(raw, account?.type);
     const inPeriod =
       /^\d{4}-\d{2}-\d{2}$/.test(date) &&
       date >= snapshot.period.start &&
       date <= snapshot.period.end;
-    // Card credits include payments/refunds and must never become bank income.
     const kind =
-      operationType === "PAGAMENTO_FATURA"
+      billComponent === "payment"
         ? "invoice_payment"
-        : account?.type === "CREDIT" &&
-            (direction === "CREDIT" || ["ESTORNO", "CASHBACK"].includes(operationType))
+        : billComponent === "credit"
           ? "card_credit"
-          : direction === "DEBIT"
-            ? "expense"
-            : direction === "CREDIT"
-              ? "income"
-              : "unknown";
+          : billComponent && billComponent !== "purchase"
+            ? "card_bill_component"
+            : direction === "DEBIT"
+              ? "expense"
+              : direction === "CREDIT"
+                ? "income"
+                : "unknown";
     const eligible =
       amountCents !== null &&
       inPeriod &&
@@ -112,12 +120,21 @@ export function buildPluggyPreview(
               },
             );
             if (confidence.score === 0) return [];
+            const targetDueDate = target.invoiceId
+              ? localDueDates.get(target.invoiceId)
+              : null;
+            const invoiceCycleConflict = Boolean(
+              invoiceDueDate && /^\d{4}-\d{2}-\d{2}$/.test(invoiceDueDate) &&
+              targetDueDate && invoiceDueDate !== targetDueDate,
+            );
             return [
               {
                 ...candidate,
                 bank,
                 confidence,
-                reason: confidence.reason,
+                reason: invoiceCycleConflict
+                  ? "Vencimento diferente no Hub. Confira os dois ciclos antes de vincular."
+                  : confidence.reason,
                 description: target.description,
                 date: target.date,
                 receivedDate: target.receivedDate ?? null,
@@ -131,6 +148,7 @@ export function buildPluggyPreview(
                 ownership: target.ownership ?? null,
                 linkedTo: target.linkedTo ?? null,
                 invoiceId: target.invoiceId ?? null,
+                invoiceCycleConflict,
               },
             ];
           })
@@ -211,8 +229,10 @@ export function buildPluggyPreview(
     const alerts: string[] = [];
     if (kind === "invoice_payment")
       alerts.push(
-        "Pagamento de fatura identificado pela operação bancária; não é nova compra ou receita.",
+        "Pagamento de fatura identificado na origem. Será conferido na fatura.",
       );
+    if (billComponent && billComponent in billAdjustmentLabels)
+      alerts.push("Componente da fatura reservado à conferência do ciclo.");
     if (["PIX", "TED", "DOC", "TEF"].includes(operationType))
       alerts.push(
         `${operationType} informado pelo banco. Não comprova transferência entre contas próprias; revisar participantes na origem.`,
@@ -252,7 +272,11 @@ export function buildPluggyPreview(
       ownership: null,
       origin: "pluggy" as const,
       kind,
-      invoiceId: str(credit.billId) || null,
+      invoiceId,
+      billComponent,
+      billForecastDate: /^\d{4}-(0[1-9]|1[0-2])$/.test(str(credit.billForecastDate))
+        ? str(credit.billForecastDate)
+        : null,
       installment: credit.installmentNumber ?? null,
       installments: credit.totalInstallments ?? null,
       candidates,
@@ -288,6 +312,7 @@ export function buildPluggyPreview(
       id: str(raw.id),
       accountId,
       dueDate: str(raw.dueDate).slice(0, 10),
+      closingDate: str(raw.billClosingDate).slice(0, 10) || null,
       total: typeof raw.totalAmount === "number" ? raw.totalAmount : null,
       currency: str(raw.totalAmountCurrencyCode),
       payments: Array.isArray(raw.payments) ? raw.payments.length : 0,
