@@ -33,6 +33,8 @@ import {
   optionLabel,
 } from "@/features/shared/options";
 import { PeriodFilter } from "@/features/shared/period-filter";
+import { AmountFilterInput } from "@/features/shared/amount-filter-fields";
+import { emptyAmountFilter, getAmountRange, matchesAmount, type AmountFilterFields } from "@/features/shared/amount-filter";
 import { isAnyDateInPeriod, parsePeriodSearchParams, type PeriodValue } from "@/features/shared/period";
 import { getQuickTableEditPreference } from "@/features/shared/quick-edit";
 import type { FeedbackState } from "@/features/shared/types";
@@ -65,6 +67,8 @@ type IncomeViewPreference = {
   typeFilter?: string;
   confidenceFilter?: string;
   categoryFilter?: string;
+  personFilter?: string;
+  amountFilter?: AmountFilterFields;
   period?: PeriodValue;
 };
 
@@ -74,6 +78,8 @@ const incomeDefaultViewPreference: Required<IncomeViewPreference> = {
   typeFilter: "all",
   confidenceFilter: "all",
   categoryFilter: "all",
+  personFilter: "all",
+  amountFilter: emptyAmountFilter,
   period: parsePeriodSearchParams({}),
 };
 
@@ -88,6 +94,8 @@ export function IncomeSourcesCrud() {
   const [typeFilter, setTypeFilter] = useState("all");
   const [confidenceFilter, setConfidenceFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const [personFilter, setPersonFilter] = useState("all");
+  const [amountFilter, setAmountFilter] = useState(emptyAmountFilter);
   const [period, setPeriod] = useState(() => parsePeriodSearchParams(Object.fromEntries(searchParams.entries())));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -114,6 +122,7 @@ export function IncomeSourcesCrud() {
 
   const filteredIncome = useMemo(() => {
     const needle = search.trim().toLowerCase();
+    const amountRange = getAmountRange(amountFilter);
 
     return periodIncome.filter((income) => {
       const matchesSearch =
@@ -124,19 +133,24 @@ export function IncomeSourcesCrud() {
       const matchesType = typeFilter === "all" || income.source_type === typeFilter;
       const matchesConfidence = confidenceFilter === "all" || income.confidence === confidenceFilter;
       const matchesCategory = categoryFilter === "all" || income.category_id === categoryFilter;
+      const matchesPerson = personFilter === "all" || (personFilter === "none" ? !income.person_id : income.person_id === personFilter);
 
       return (
         matchesSearch &&
         matchesStatus &&
         matchesType &&
         matchesConfidence &&
-        matchesCategory
+        matchesCategory &&
+        matchesPerson &&
+        matchesAmount(income.amount, amountRange)
       );
     });
   }, [
+    amountFilter,
     categoryFilter,
     confidenceFilter,
     periodIncome,
+    personFilter,
     search,
     statusFilter,
     typeFilter,
@@ -240,6 +254,8 @@ export function IncomeSourcesCrud() {
     setTypeFilter(preferenceText(preference.typeFilter, "all"));
     setConfidenceFilter(preferenceText(preference.confidenceFilter, "all"));
     setCategoryFilter(preferenceText(preference.categoryFilter, "all"));
+    setPersonFilter(preferenceText(preference.personFilter, "all"));
+    setAmountFilter({ ...emptyAmountFilter, ...preferenceRecord(preference.amountFilter, emptyAmountFilter) });
     if (!searchParams.get("period") && !searchParams.get("start") && !searchParams.get("end")) {
       setPeriod(preferenceRecord(preference.period, incomeDefaultViewPreference.period));
     }
@@ -252,6 +268,8 @@ export function IncomeSourcesCrud() {
       typeFilter,
       confidenceFilter,
       categoryFilter,
+      personFilter,
+      amountFilter,
       period,
     });
     setFeedback({
@@ -272,6 +290,8 @@ export function IncomeSourcesCrud() {
     setTypeFilter(incomeDefaultViewPreference.typeFilter);
     setConfidenceFilter(incomeDefaultViewPreference.confidenceFilter);
     setCategoryFilter(incomeDefaultViewPreference.categoryFilter);
+    setPersonFilter(incomeDefaultViewPreference.personFilter);
+    setAmountFilter(emptyAmountFilter);
     setPeriod(incomeDefaultViewPreference.period);
   }
 
@@ -565,7 +585,13 @@ export function IncomeSourcesCrud() {
             placeholder="Todas categorias"
             onChange={(value) => setCategoryFilter(value || "all")}
           />
+          <select aria-label="Pessoa" value={personFilter} onChange={(event) => setPersonFilter(event.target.value)} className={inputClassName}>
+            <option value="all">Todas as pessoas</option>
+            <option value="none">Sem pessoa</option>
+            {people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+          </select>
         </div>
+        <div className="mt-3"><AmountFilterInput value={amountFilter} onChange={setAmountFilter} /></div>
         <div className="mt-4">
           <ViewPreferenceActions onSave={handleSaveViewPreference} onRestore={handleRestoreViewPreference} onClearFilters={handleClearFilters} />
         </div>

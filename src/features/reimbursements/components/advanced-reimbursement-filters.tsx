@@ -2,6 +2,7 @@
 
 import { CreditCard, SlidersHorizontal } from "lucide-react";
 import { FieldShell, inputClassName } from "@/features/shared/crud-ui";
+import { AmountFilterInput } from "@/features/shared/amount-filter-fields";
 import { SearchableSelect } from "@/features/shared/searchable-select";
 import {
   defaultAdvancedReimbursementFilters,
@@ -87,28 +88,9 @@ export function AdvancedReimbursementFiltersPanel({
             clearable={false}
           />
         </FieldShell>
-        <FieldShell label="Saldo mínimo (R$)">
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            className={inputClassName}
-            placeholder="Sem mínimo"
-            value={filters.minAmount}
-            onChange={(event) => onChange({ ...filters, minAmount: event.target.value })}
-          />
-        </FieldShell>
-        <FieldShell label="Saldo máximo (R$)">
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            className={inputClassName}
-            placeholder="Sem máximo"
-            value={filters.maxAmount}
-            onChange={(event) => onChange({ ...filters, maxAmount: event.target.value })}
-          />
-        </FieldShell>
+        <div className="md:col-span-3">
+          <AmountFilterInput label="Saldo" value={filters} onChange={(amount) => onChange({ ...filters, ...amount })} />
+        </div>
         <p className="text-xs text-ink-600 dark:text-slate-400 md:col-span-3">
           A faixa considera o principal ainda a receber, sem juros. Os filtros são
           combinados com o período e os demais campos acima.

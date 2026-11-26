@@ -144,7 +144,7 @@ function getPersonDebtStatus({
 }
 
 function isPartiallyReceived(reimbursement: ReimbursementRow) {
-  const received = Number(reimbursement.received_amount || 0);
+  const received = Number(reimbursement.received_amount || 0) + Number(reimbursement.compensated_amount || 0);
   const expected = Number(reimbursement.expected_amount || 0);
   return received > 0 && received < expected;
 }

@@ -10,6 +10,7 @@ import { safeLogAction, safeLogCreate, safeLogFieldDiffs } from "@/features/audi
 import { createLinkedEntry, logFinancialLinkCreated, logFinancialLinkUpdated } from "@/features/linked-entries/queries";
 import type { AppSupabaseClient } from "@/features/shared/types";
 import { archiveRecord, restoreArchivedRecord } from "@/features/shared/archive";
+import { paginatedRows } from "@/features/shared/paginated-rows";
 import { findOrCreateInvoiceForTransactionDate } from "@/features/invoices/auto-invoices";
 import { getFifthBusinessDayOfNextMonth } from "@/features/reimbursements/carryover-date";
 import { calculateReimbursementInterest } from "@/features/reimbursements/interest";
@@ -28,7 +29,8 @@ type FinancialLinkSyncResult = {
 };
 
 export async function listReimbursements(client: AppSupabaseClient) {
-  return client.from("reimbursements").select("*").is("archived_at", null).order("expected_date", { ascending: true });
+  return paginatedRows((from, to) => client.from("reimbursements").select("*", { count: "exact" }).is("archived_at", null)
+    .order("expected_date", { ascending: true }).order("id").range(from, to));
 }
 
 export async function listReimbursementSupportData(client: AppSupabaseClient) {
@@ -389,7 +391,7 @@ export async function applyBulkReimbursementReceipt(
     remainingPayment = roundCurrency(remainingPayment - appliedAmount);
     const nextReceivedAmount = roundCurrency(Number(reimbursement.received_amount || 0) + appliedAmount);
     const expectedAmount = Number(reimbursement.expected_amount || 0);
-    const fullyReceived = nextReceivedAmount >= expectedAmount;
+    const fullyReceived = nextReceivedAmount + Number(reimbursement.compensated_amount || 0) >= expectedAmount;
     const nextStatus = fullyReceived ? "received" : "carried_over";
 
     if (fullyReceived) receivedCount += 1;
@@ -402,7 +404,7 @@ export async function applyBulkReimbursementReceipt(
         received_date: appliedAmount > 0 ? receivedDate : reimbursement.received_date,
         received_at: appliedAmount > 0 ? `${receivedDate}T00:00:00.000Z` : reimbursement.received_at,
         status: nextStatus,
-        income_source_id: entry.data.id,
+        income_source_id: reimbursement.income_source_id ?? entry.data.id,
         notes: buildBulkReceiptRowNotes(reimbursement.notes, appliedAmount, receivedDate, carryoverAmount > 0),
       })
       .eq("user_id", userId)

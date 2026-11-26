@@ -31,6 +31,8 @@ import {
   priorityOptions,
 } from "@/features/shared/options";
 import { PeriodFilter } from "@/features/shared/period-filter";
+import { AmountFilterInput } from "@/features/shared/amount-filter-fields";
+import { emptyAmountFilter, getAmountRange, matchesAmount, type AmountFilterFields } from "@/features/shared/amount-filter";
 import { isDateInPeriod, parsePeriodSearchParams, type PeriodValue } from "@/features/shared/period";
 import type { FeedbackState } from "@/features/shared/types";
 import { clearViewPreference, loadViewPreference, preferenceRecord, preferenceText, saveViewPreference } from "@/features/shared/view-preferences";
@@ -69,6 +71,7 @@ type AccountsViewPreference = {
   priorityFilter?: string;
   categoryFilter?: string;
   personFilter?: string;
+  amountFilter?: AmountFilterFields;
   period?: PeriodValue;
 };
 
@@ -78,6 +81,7 @@ const accountsDefaultViewPreference: Required<AccountsViewPreference> = {
   priorityFilter: "all",
   categoryFilter: "all",
   personFilter: "all",
+  amountFilter: emptyAmountFilter,
   period: parsePeriodSearchParams({}),
 };
 
@@ -97,6 +101,7 @@ export function AccountsPayableCrud() {
   const [priorityFilter, setPriorityFilter] = useState(searchParams.get("priority") ?? "all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [personFilter, setPersonFilter] = useState("all");
+  const [amountFilter, setAmountFilter] = useState(emptyAmountFilter);
   const [period, setPeriod] = useState(() => parsePeriodSearchParams(Object.fromEntries(searchParams.entries())));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -122,6 +127,7 @@ export function AccountsPayableCrud() {
 
   const filteredAccounts = useMemo(() => {
     const needle = search.trim().toLowerCase();
+    const amountRange = getAmountRange(amountFilter);
 
     return periodAccounts.filter((account) => {
       const matchesSearch =
@@ -142,10 +148,11 @@ export function AccountsPayableCrud() {
         matchesPriority &&
         matchesCategory &&
         matchesPerson &&
-        matchesInstallment
+        matchesInstallment &&
+        matchesAmount(account.amount, amountRange)
       );
     });
-  }, [categoryFilter, installmentFilter, periodAccounts, personFilter, priorityFilter, search, statusFilter]);
+  }, [amountFilter, categoryFilter, installmentFilter, periodAccounts, personFilter, priorityFilter, search, statusFilter]);
 
   const summary = useMemo(() => {
     const today = todayISO();
@@ -262,6 +269,7 @@ export function AccountsPayableCrud() {
     if (!searchParams.get("priority")) setPriorityFilter(preferenceText(preference.priorityFilter, "all"));
     setCategoryFilter(preferenceText(preference.categoryFilter, "all"));
     setPersonFilter(preferenceText(preference.personFilter, "all"));
+    setAmountFilter({ ...emptyAmountFilter, ...preferenceRecord(preference.amountFilter, emptyAmountFilter) });
     if (!searchParams.get("period") && !searchParams.get("start") && !searchParams.get("end")) {
       setPeriod(preferenceRecord(preference.period, accountsDefaultViewPreference.period));
     }
@@ -274,6 +282,7 @@ export function AccountsPayableCrud() {
       priorityFilter,
       categoryFilter,
       personFilter,
+      amountFilter,
       period,
     });
     setFeedback({
@@ -294,6 +303,7 @@ export function AccountsPayableCrud() {
     setPriorityFilter(accountsDefaultViewPreference.priorityFilter);
     setCategoryFilter(accountsDefaultViewPreference.categoryFilter);
     setPersonFilter(accountsDefaultViewPreference.personFilter);
+    setAmountFilter(emptyAmountFilter);
     setPeriod(accountsDefaultViewPreference.period);
     if (installmentFilter) {
       const params = new URLSearchParams(searchParams.toString());
@@ -651,6 +661,7 @@ export function AccountsPayableCrud() {
             {people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
           </select>
         </div>
+        <div className="mt-3"><AmountFilterInput value={amountFilter} onChange={setAmountFilter} /></div>
         {installmentFilter ? (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-mint-500/20 bg-mint-50 px-4 py-3 text-sm text-mint-900 dark:border-mint-400/20 dark:bg-mint-500/10 dark:text-mint-100">
             <span>Mostrando apenas contas geradas por um parcelamento específico.</span>

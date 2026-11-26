@@ -12,11 +12,23 @@ export type ReimbursementInterestBreakdown = {
   isAccruing: boolean;
 };
 
+type ReimbursementPrincipal = Pick<Reimbursement, "expected_amount" | "received_amount" | "compensated_amount">;
+
+export function outstandingReimbursementCents(item: ReimbursementPrincipal) {
+  const asCents = (value: number | undefined) => Math.round(Number(value || 0) * 100);
+  return Math.max(asCents(item.expected_amount) - asCents(item.received_amount) - asCents(item.compensated_amount), 0);
+}
+
+export function outstandingReimbursementPrincipal(item: ReimbursementPrincipal) {
+  return outstandingReimbursementCents(item) / 100;
+}
+
 export function calculateReimbursementInterest(
   reimbursement: Pick<
     Reimbursement,
     | "expected_amount"
     | "received_amount"
+    | "compensated_amount"
     | "expected_date"
     | "status"
     | "late_interest_enabled"
@@ -27,7 +39,7 @@ export function calculateReimbursementInterest(
   >,
   asOf = new Date(),
 ): ReimbursementInterestBreakdown {
-  const principalOpen = Math.max(Number(reimbursement.expected_amount || 0) - Number(reimbursement.received_amount || 0), 0);
+  const principalOpen = outstandingReimbursementPrincipal(reimbursement);
   const startDate = reimbursement.interest_start_date || (reimbursement.expected_date ? addDays(reimbursement.expected_date, 1) : null);
   const asOfDate = toISODate(asOf);
   const isAccruing = Boolean(

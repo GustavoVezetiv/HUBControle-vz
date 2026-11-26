@@ -1,5 +1,6 @@
 import type { AppSupabaseClient } from "@/features/shared/types";
 import { safeLogAction } from "@/features/audit/logger";
+import { outstandingReimbursementPrincipal } from "@/features/reimbursements/interest";
 import type {
   CreditCard,
   CreditCardInvoice,
@@ -37,7 +38,7 @@ type PurchasePreviewSource = Pick<
 
 type ReimbursementPreviewSource = Pick<
   Reimbursement,
-  "id" | "description" | "expected_amount" | "received_amount" | "status" | "expected_date" | "received_date"
+  "id" | "description" | "expected_amount" | "received_amount" | "compensated_amount" | "status" | "expected_date" | "received_date"
 >;
 
 type CreditCardLabel = Pick<CreditCard, "id" | "name">;
@@ -129,7 +130,7 @@ export async function buildFinancialRecalculationPreview(
       .is("archived_at", null),
     client
       .from("reimbursements")
-      .select("id,description,expected_amount,received_amount,status,expected_date,received_date")
+      .select("id,description,expected_amount,received_amount,compensated_amount,status,expected_date,received_date")
       .eq("user_id", userId)
       .is("archived_at", null),
     client
@@ -181,7 +182,7 @@ export async function buildFinancialRecalculationPreview(
   });
 
   const reimbursementRows = (reimbursementResult.data ?? []).map((reimbursement: ReimbursementPreviewSource) => {
-    const openAmount = getReimbursementOpenAmount(reimbursement.expected_amount, reimbursement.received_amount, reimbursement.status);
+    const openAmount = getReimbursementOpenAmount(reimbursement);
     const suggestedStatus = deriveReimbursementStatus(reimbursement, today);
     const statusWillChange = suggestedStatus !== reimbursement.status;
 
@@ -399,21 +400,16 @@ function deriveReimbursementStatus(reimbursement: ReimbursementPreviewSource, to
     return reimbursement.status;
   }
 
-  const openAmount = getReimbursementOpenAmount(
-    reimbursement.expected_amount,
-    reimbursement.received_amount,
-    reimbursement.status,
-  );
+  const openAmount = getReimbursementOpenAmount(reimbursement);
 
   if (openAmount <= 0) return "received";
   if (reimbursement.expected_date && reimbursement.expected_date < today) return "late";
-  if (Number(reimbursement.received_amount || 0) > 0) return "partial";
+  if (Number(reimbursement.received_amount || 0) > 0 || Number(reimbursement.compensated_amount || 0) > 0) return "partial";
   return "expected";
 }
 
-function getReimbursementOpenAmount(expectedAmount: number, receivedAmount: number, status: string) {
-  if (reimbursementTerminalStatuses.has(status)) return 0;
-  return normalizeMoney(Math.max(Number(expectedAmount || 0) - Number(receivedAmount || 0), 0));
+function getReimbursementOpenAmount(reimbursement: ReimbursementPreviewSource) {
+  return reimbursementTerminalStatuses.has(reimbursement.status) ? 0 : outstandingReimbursementPrincipal(reimbursement);
 }
 
 function sameMoney(left: number, right: number) {

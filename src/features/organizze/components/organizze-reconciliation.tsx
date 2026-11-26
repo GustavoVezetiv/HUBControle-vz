@@ -3,6 +3,8 @@
 import { useMemo, useState } from "react";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ActionButton, inputClassName } from "@/features/shared/crud-ui";
+import { AmountFilterInput } from "@/features/shared/amount-filter-fields";
+import { emptyAmountFilter, getAmountRange, matchesAmountCents } from "@/features/shared/amount-filter";
 import { SearchableSelect } from "@/features/shared/searchable-select";
 import { movementOrigin, ownershipLabels, type Ownership, type ReconciliationDecision, type ReconciliationDecisions, type ReconciliationReview } from "@/features/imports/organizze";
 import type { References, Snapshot } from "../types";
@@ -18,15 +20,19 @@ export function OrganizzeReconciliation({ snapshot, references, reviews, decisio
 }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
+  const [amountFilter, setAmountFilter] = useState(emptyAmountFilter);
   const [page, setPage] = useState(0);
   const { topRef, bottomRef, changePage } = usePaginationScroll(page);
   const [bulkOwnership, setBulkOwnership] = useState<Ownership | "">("");
   const [bulkInflow, setBulkInflow] = useState("");
   const [bulkPerson, setBulkPerson] = useState("");
   const records = useMemo(() => new Map(snapshot.records.map(row => [row.key, row])), [snapshot]);
+  const amountRange = getAmountRange(amountFilter);
   const filtered = reviews.filter(review => {
     const raw = records.get(review.sourceKey)?.raw;
-    return (filter === "all" || filter === "possible" && (review.candidates.length || review.internalCandidates.length) || filter === "unmatched" && !review.candidates.length && !review.internalCandidates.length || filter === review.state) && normalize(`${raw?.description ?? ""} ${review.sourceKey} ${JSON.stringify(raw?.tags ?? [])}`).includes(normalize(search));
+    const rawCents = raw?.amount_cents;
+    const cents = typeof rawCents === "number" || (typeof rawCents === "string" && /^-?\d+$/.test(rawCents)) ? Number(rawCents) : null;
+    return matchesAmountCents(cents, amountRange) && (filter === "all" || filter === "possible" && (review.candidates.length || review.internalCandidates.length) || filter === "unmatched" && !review.candidates.length && !review.internalCandidates.length || filter === review.state) && normalize(`${raw?.description ?? ""} ${review.sourceKey} ${JSON.stringify(raw?.tags ?? [])}`).includes(normalize(search));
   });
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 25) - 1));
   const eligible = filtered.filter(row => row.state === "pending" && row.canCreate && !row.candidates.length && !row.internalCandidates.length);
@@ -43,6 +49,7 @@ export function OrganizzeReconciliation({ snapshot, references, reviews, decisio
       <input aria-label="Buscar movimentações para conciliar" className={inputClassName} placeholder="Buscar descrição, tag ou ID" value={search} onChange={event => { setSearch(event.target.value); setPage(0); }} />
       <select aria-label="Filtrar conciliação" className={inputClassName} value={filter} onChange={event => { setFilter(event.target.value); setPage(0); }}><option value="all">Todas</option><option value="possible">Possíveis correspondências</option><option value="unmatched">Sem correspondência encontrada</option>{Object.entries(stateLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
     </div>
+    <AmountFilterInput value={amountFilter} onChange={(change) => { setAmountFilter(change); setPage(0); }} />
     <details><summary className="cursor-pointer text-sm font-semibold">Selecionar novos sem possíveis correspondências</summary><div className="mt-3 flex flex-wrap gap-2">
       <select aria-label="Titularidade para seleção em lote" className={inputClassName} disabled={disabled} value={bulkOwnership} onChange={event => setBulkOwnership(event.target.value as Ownership)}>{owners}</select>
       <select aria-label="Natureza das entradas selecionadas em lote" className={inputClassName} disabled={disabled} value={bulkInflow} onChange={event => setBulkInflow(event.target.value)}><option value="">Natureza das entradas: confirmar</option>{Object.entries(inflowLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>

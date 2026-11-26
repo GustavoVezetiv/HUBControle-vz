@@ -170,7 +170,8 @@ test("MCP contract exposes direct writes with idempotency and enforces write aut
   assert.match(tools, /idempotencyKey/);
   assert.match(tools, /mcp:write/);
   assert.match(tools, /executeMcpDirectWrite/);
-  assert.match(admin, /\.rpc\("mcp_execute_direct_write_v2"/);
+  assert.match(admin, /input\.toolName === "hub_create_account" \|\| input\.toolName === "hub_update_account"\s*\? "mcp_execute_direct_write_v1" : "mcp_execute_direct_write_v2"/);
+  assert.match(admin, /createMcpAdminClient\(\)\.rpc\(rpc,/);
   assert.match(admin, /p_user_id: input\.userId/);
   assert.doesNotMatch(tools, /hub_confirm_action/);
   assert.doesNotMatch(route, /prepareWriteTool/);

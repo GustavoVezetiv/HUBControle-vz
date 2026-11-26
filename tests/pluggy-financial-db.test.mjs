@@ -8,6 +8,8 @@ const container = process.env.PLUGGY_FINANCIAL_TEST_CONTAINER;
 const enabled = Boolean(container && /^hubvz-pluggy-test-[a-z0-9-]+$/.test(container));
 const database = `hubvz_pluggy_${process.pid}_${Date.now()}`;
 const migration = "20261126024655_mcp_pluggy_financial_reviews.sql";
+const settlementMigration = "20261126031856_mcp_reimbursement_settlements.sql";
+const groupedMigration = "20261126031915_mcp_grouped_receipt_reconciliation.sql";
 const uuid = (n) => `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const owner = uuid(1);
 const other = uuid(2);
@@ -35,6 +37,23 @@ function sql(query, succeeds = true) {
 
 const quote = (value) => `'${JSON.stringify(value).replace(/'/g, "''")}'::jsonb`;
 const asUser = (query) => `set role authenticated; set request.jwt.claim.sub = '${owner}'; ${query}`;
+
+test("the original account writer is protected, creates once and rejects an equivalent duplicate", { skip: !enabled }, () => {
+  const args = { title: "Parcela sintética Crédito XP", amount: 321.54, dueDate: "2026-12-10" };
+  const call = (key, payload = args, revision = "v1") =>
+    `select public.mcp_execute_direct_write_${revision}('${owner}','${key}','hub_create_account',${quote(payload)});`;
+  const command = call("fixture-simple-xp-account");
+  sql(asUser(command), false);
+  sql(`set role service_role; ${call("fixture-simple-xp-account-v2",args,"v2")}`, false);
+  const first = JSON.parse(sql(`set role service_role; ${command}`));
+  const same = JSON.parse(sql(`set role service_role; ${command}`));
+  assert.ok(first.id);
+  assert.equal(same.id, first.id);
+  assert.equal(same.idempotentReplay, true);
+  sql(`set role service_role; ${call("fixture-equivalent-xp-account")}`, false);
+  sql(`set role service_role; ${call("fixture-simple-xp-account", { ...args, amount: 321.55 })}`, false);
+  assert.equal(sql(`select count(*) from public.accounts_payable where id='${first.id}' and user_id='${owner}' and source_type='manual';`), "1");
+});
 const movementKey = (n) => `pluggy:${itemId}:${accountId}:${uuid(n)}`;
 const statementKey = (n) => `pluggy:${itemId}:${accountId}:bill:${uuid(n)}`;
 
@@ -88,6 +107,26 @@ function movement(n, date, amount = 70, status = "POSTED") {
   };
 }
 
+test("an approved salary import creates one received income and preserves its external link on replay", { skip: !enabled }, () => {
+  const staged = movement(310, "2026-11-06", 987.65);
+  staged.raw.operationType = "SALARIO";
+  sql(asUser(`select public.stage_pluggy_rows(${quote([staged])});`));
+  const operation = {
+    source: "pluggy", sourceKey: staged.sourceKey, expectedUpdatedAt: originVersion(staged.sourceKey),
+    classification: { state: "pending", ownership: "personal", categoryId: null, targetId: null, target: null }, link: null,
+    create: { target: "income_sources", tool: "hub_create_income", args: { name: "Salário sintético confirmado", amount: 987.65, sourceType: "real_income" } },
+  };
+  const id = prepare([operation]);
+  const call = `set role service_role; select public.mcp_confirm_import_reviews('${owner}','${id}','${signature}');`;
+  const first = JSON.parse(sql(call));
+  assert.equal(first.items[0].ok, true, JSON.stringify(first.items));
+  assert.equal(first.items[0].result.target, "income_sources");
+  assert.deepEqual(JSON.parse(sql(call)), first);
+  const incomeId = first.items[0].result.targetId;
+  assert.equal(sql(`select count(*) from public.income_sources where id='${incomeId}' and amount=987.65 and status='received' and received_date='2026-11-06';`), "1");
+  assert.equal(sql(`select count(*) from public.import_rows where target_entity_id='${incomeId}' and mapped_data->>'source_key'='${staged.sourceKey}';`), "1");
+});
+
 function receiptItem(n, receipt = {}) {
   const sourceKey = movementKey(n);
   return {
@@ -127,6 +166,7 @@ before(() => {
     "202606170001_add_audit_logs.sql",
     "202607020001_linked_payment_entries.sql",
     "202609100001_accounts_payable_late_interest.sql",
+    "202609110001_reimbursements_late_interest.sql",
     "202610110001_mcp_official_production.sql",
     "202610120005_mcp_complete_modules_production.sql",
     "20261022201515_organizze_confirm_import.sql",
@@ -135,6 +175,8 @@ before(() => {
     "20261121145945_mcp_confirm_import_reviews.sql",
     "20261121160728_pluggy_merchant_memory.sql",
     migration,
+    settlementMigration,
+    groupedMigration,
   ]) apply(name);
   sql(`grant select,insert,update,delete on all tables in schema public to authenticated;
   grant usage,create on schema public to hubvz_pluggy_fixture_owner;
@@ -144,8 +186,12 @@ before(() => {
   alter function public.guard_pluggy_invoice_payment_account() owner to hubvz_pluggy_fixture_owner;
   alter function public.mcp_apply_pluggy_invoice_v1(uuid,text,text,jsonb) owner to hubvz_pluggy_fixture_owner;
   alter function public.mcp_link_import_receipt_v1(uuid,text,timestamptz,jsonb) owner to hubvz_pluggy_fixture_owner;
+  alter function public.mcp_link_import_receipt_group_v1(uuid,text,jsonb) owner to hubvz_pluggy_fixture_owner;
   alter function public.mcp_confirm_pluggy_financial_reviews(uuid,uuid,text) owner to hubvz_pluggy_fixture_owner;
   alter function public.mcp_recalculate_invoice_totals_v1(uuid,uuid,boolean) owner to hubvz_pluggy_fixture_owner;
+  alter function public.reimbursement_settlement_open(public.reimbursements,date,boolean) owner to hubvz_pluggy_fixture_owner;
+  alter function public.guard_reimbursement_compensation() owner to hubvz_pluggy_fixture_owner;
+  alter function public.mcp_confirm_reimbursement_settlement(uuid,uuid,text) owner to hubvz_pluggy_fixture_owner;
   insert into auth.users(id) values('${owner}'),('${other}');
   insert into public.credit_cards(id,user_id,name,issuer,closing_day,due_day) values
     ('${cardId}','${owner}','Cartão sintético','XP',3,10),('${foreignCardId}','${other}','Cartão alheio','XP',3,10);
@@ -161,6 +207,66 @@ before(() => {
   update public.reimbursements set income_source_id='${receiptId}' where id='${reimbursementId}';
   insert into public.accounts_payable(user_id,title,amount,due_date) values('${owner}','Conta oficial preservada',11,'2026-10-10');`);
   sql(asUser(`select public.stage_pluggy_rows(${quote([movement(301,"2026-11-04"),movement(302,"2026-11-04"),movement(303,"2026-11-04",70,"PENDING"),movement(304,"2026-11-04",71)])});`));
+});
+
+test("a single Pluggy reimbursement payment allocates R$ 213,55 once and offsets an existing expense without another income", { skip: !enabled }, () => {
+  const older = uuid(730), later = uuid(731), expense = uuid(732);
+  sql(`insert into public.reimbursements(id,user_id,person_id,expected_amount,received_amount,expected_date,status,income_source_id) values
+    ('${older}','${owner}','${personId}',120,20,'2026-11-03','partial','${receiptId}'),
+    ('${later}','${owner}','${personId}',150,0,'2026-11-09','expected',null);
+    insert into public.accounts_payable(id,user_id,title,amount,due_date) values('${expense}','${owner}','Despesa de compensação sintética',50,'2026-11-10');`);
+  const credits = sql(`select count(*) from public.income_sources;`);
+  const source = movement(733,"2026-11-12",213.55);
+  sql(asUser(`select public.stage_pluggy_rows(${quote([source])});`));
+  const writeProposal = (payload) => sql(`insert into public.mcp_action_requests(user_id,tool_name,arguments,intent_signature)
+    values('${owner}','hub_prepare_reimbursement_settlement',${quote(payload)},'${signature}') returning id;`);
+  const applySettlement = (id, role = "service_role", succeeds = true) =>
+    sql(`set role ${role}; select public.mcp_confirm_reimbursement_settlement('${owner}','${id}','${signature}');`, succeeds);
+  const payment = { personId, kind: "payment", idempotencyKey: "fixture-reimbursement-payment", effectiveDate: "2026-11-12", amountCents: 21355,
+    bankSource: { sourceKey: source.sourceKey, expectedUpdatedAt: originVersion(source.sourceKey) },
+    titles: [{ id: older, expectedUpdatedAt: version("reimbursements", older), amountCents: 10000 },
+      { id: later, expectedUpdatedAt: version("reimbursements", later), amountCents: 11355 }] };
+  const paymentProposal = writeProposal(payment);
+  const identicalProposal = writeProposal(payment);
+  const staleProposal = writeProposal({ ...payment, idempotencyKey: "fixture-stale-reimbursement-payment" });
+  applySettlement(paymentProposal,"authenticated",false);
+  const saved = JSON.parse(applySettlement(paymentProposal));
+  assert.equal(saved.amountCents,21355);
+  assert.deepEqual(saved.titles.map((title) => title.openCents),[0,3645]);
+  assert.equal(saved.newReimbursements,0);
+  const entries = sql(`select count(*) from public.income_sources where id='${saved.incomeSourceId}' and amount=213.55 and inflow_kind='reimbursement';`);
+  assert.equal(entries,"1");
+  assert.equal(sql(`select count(*) from public.income_sources;`),String(Number(credits)+1));
+  assert.equal(sql(`select count(*) from public.import_rows where target_entity_id='${saved.incomeSourceId}' and mapped_data->>'source_key'='${source.sourceKey}';`),"1");
+  assert.equal(sql(`select income_source_id from public.reimbursements where id='${older}';`),receiptId);
+  assert.deepEqual(JSON.parse(applySettlement(paymentProposal)),saved);
+  assert.equal(JSON.parse(applySettlement(identicalProposal)).idempotentReplay,true);
+  applySettlement(staleProposal,"service_role",false);
+
+  const compensation = { personId, kind: "compensation", idempotencyKey: "fixture-reimbursement-offset", notes: "Despesa distinta conferida.",
+    effectiveDate: "2026-11-13", amountCents: 3645, expense: { table: "accounts_payable", id: expense, expectedUpdatedAt: version("accounts_payable",expense) },
+    titles: [{ id: later, expectedUpdatedAt: version("reimbursements",later), amountCents: 3645 }] };
+  sql(asUser(`update public.reimbursements set compensated_amount=36.45 where id='${later}';`),false);
+  const offset = JSON.parse(applySettlement(writeProposal(compensation)));
+  assert.equal(offset.incomeSourceId,null);
+  assert.equal(offset.titles[0].openCents,0);
+  assert.equal(offset.titles[0].status,"received");
+  assert.equal(sql(`select concat_ws('|',expected_amount,received_amount,compensated_amount,income_source_id) from public.reimbursements where id='${later}';`),`150.00|113.55|36.45|${saved.incomeSourceId}`);
+  assert.equal(sql(`select count(*) from public.income_sources;`),String(Number(credits)+1));
+  assert.equal(version("accounts_payable",expense),compensation.expense.expectedUpdatedAt);
+  assert.equal(sql(`select count(*) from public.audit_logs where record_id='${later}' and action='reimbursement_compensation' and metadata->>'reason'='Despesa distinta conferida.';`),"1");
+
+  const partlyCompensated = uuid(734);
+  sql(`insert into public.reimbursements(id,user_id,person_id,expected_amount,expected_date,status)
+    values('${partlyCompensated}','${owner}','${personId}',80,'2026-11-12','expected');`);
+  const nextOffset = { ...compensation, idempotencyKey: "fixture-reimbursement-offset-partial", amountCents: 1000,
+    titles: [{ id: partlyCompensated, expectedUpdatedAt: version("reimbursements",partlyCompensated), amountCents: 1000 }] };
+  assert.equal(JSON.parse(applySettlement(writeProposal(nextOffset))).titles[0].openCents,7000);
+  const invoiceCountBeforeLegacy = sql(`select count(*) from public.income_sources;`);
+  const excessive = { id: partlyCompensated, expectedUpdatedAt: version("reimbursements",partlyCompensated), amount: 75, receivedDate: "2026-11-13" };
+  sql(`set role service_role; select public.mcp_execute_direct_write_v1('${owner}','fixture-over-compensated','hub_register_reimbursement_receipt',${quote(excessive)});`,false);
+  assert.equal(sql(`select count(*) from public.income_sources;`),invoiceCountBeforeLegacy);
+  assert.equal(sql(`select concat_ws('|',expected_amount,received_amount,compensated_amount,status) from public.reimbursements where id='${partlyCompensated}';`),"80.00|0.00|10.00|partial");
 });
 
 test("invoice confirmation updates the chosen canonical cycle, creates another once, and preserves existing links", { skip: !enabled }, () => {
@@ -270,4 +376,59 @@ test("statement without a closing date uses the closing month of the card calend
   const result = confirm(prepare([wrongPeriod, accepted]));
   assert.deepEqual(JSON.parse(result).items.map((item) => item.ok), [false, true], result);
   assert.equal(sql(`select concat_ws('|',reference_month,due_date) from public.credit_card_invoices where credit_card_id='${differentCard}';`), "2026-05-01|2026-06-10");
+});
+
+test("grouped receipts support both directions and protect all destinations without financial writes", { skip: !enabled }, () => {
+  const groupedReceipts = [
+    { id: uuid(701), amountCents: 172500, recordedDate: "2026-10-25" },
+    { id: uuid(702), amountCents: 172500, recordedDate: "2026-11-07" },
+    { id: uuid(703), amountCents: 55554, recordedDate: "2026-10-25" },
+    { id: uuid(704), amountCents: 1078, recordedDate: "2026-10-25" },
+  ];
+  for (const receipt of groupedReceipts) {
+    sql(`insert into public.income_sources(id,user_id,person_id,name,amount,status,expected_date,received_date,inflow_kind)
+      values('${receipt.id}','${owner}','${personId}','Recebimento sintético para grupo',${receipt.amountCents / 100},'received','${receipt.recordedDate}','${receipt.recordedDate}','reimbursement');`);
+    receipt.expectedUpdatedAt = version("income_sources", receipt.id);
+  }
+  const makeCredit = (id, sourceDate, amountCents, status) => ({ id, sourceDate, amountCents, status, sourceKey: movementKey(id) });
+  const credits = [
+    makeCredit(711,"2026-10-24",150000),makeCredit(712,"2026-10-27",22500),
+    makeCredit(713,"2026-11-07",70000),makeCredit(714,"2026-11-08",102500),
+    makeCredit(715,"2026-10-27",56632),makeCredit(716,"2026-10-28",1078),
+    makeCredit(717,"2026-11-07",70000,"PENDING"),makeCredit(718,"2026-11-08",102500),
+  ];
+  sql(asUser(`select public.stage_pluggy_rows(${quote(credits.map(({ id, sourceDate, amountCents, status }) => movement(id, sourceDate, amountCents/100,status)))});`));
+  const groupItem = (selectedCredits, receipts) => ({
+    source: "pluggy_receipt_group", sourceKey: selectedCredits[0].sourceKey,
+    receiptGroup: { reason: "Créditos comprovados e recebimentos já registrados", receipts,
+      credits: selectedCredits.map(({ sourceKey, amountCents, sourceDate }) => ({ sourceKey, amountCents, sourceDate, expectedUpdatedAt: originVersion(sourceKey) })) },
+  });
+  const [first, second, travel, monthly] = groupedReceipts;
+  const grouped = [groupItem(credits.slice(0,2),[first]),groupItem(credits.slice(2,4),[second]),groupItem([credits[4]],[travel,monthly])];
+  const before = externalPreservation();
+  const pendingProposal = prepare([groupItem(credits.slice(6),[second])]);
+  assert.equal(JSON.parse(confirm(pendingProposal)).items[0].ok,false);
+  assert.equal(sql(`select count(*) from public.import_rows where mapped_data ? 'receipt_group';`),"0");
+
+  const groupHelperCall = `select public.mcp_link_import_receipt_group_v1('${owner}','${grouped[0].sourceKey}',${quote(grouped[0].receiptGroup)});`;
+  sql(asUser(groupHelperCall),false);
+  sql(`set role service_role; ${groupHelperCall}`,false);
+  const proposal = prepare(grouped);
+  const result = confirm(proposal);
+  const items = JSON.parse(result).items;
+  assert.deepEqual(items.map((item) => item.ok),[true,true,true],result);
+  assert.deepEqual(items.map((item) => item.result.totalCents),[172500,172500,56632]);
+  assert.ok(items.every((item) => item.result.financialWrites === 0 && item.result.reimbursementDeduction === 0));
+  assert.deepEqual(items[2].result.receiptIds,[travel.id,monthly.id]);
+  assert.equal(sql(`select count(*) from public.import_rows where mapped_data ? 'receipt_group' and status='skipped' and mapped_data->>'state'='reconciled';`),"5");
+  assert.equal(sql(`select count(*) from public.audit_logs where action='reconcile_receipt_group';`),"3");
+  assert.equal(confirm(proposal),result);
+  const currentVersion = originVersion(credits[5].sourceKey);
+  const laterSingle = receiptItem(716,{ id: monthly.id,version: monthly.expectedUpdatedAt,sourceDate: credits[5].sourceDate,recordedDate: monthly.recordedDate,amountCents:monthly.amountCents });
+  const conflict = JSON.parse(confirm(prepare([laterSingle]))).items[0];
+  assert.equal(conflict.code,"23505");
+  sql(asUser(`select public.review_pluggy_row('${credits[5].sourceKey}',${quote({ state:"reconciled",target:"income_sources",targetId:monthly.id })},'${currentVersion}');`),false);
+  sql(asUser(`update public.import_rows set mapped_data=mapped_data-'receipt_group' where mapped_data->>'source_key'='${credits[4].sourceKey}';`),false);
+  assert.equal(sql(`select count(*) from public.audit_logs where action='reconcile_receipt_group';`),"3");
+  assert.equal(externalPreservation(),before);
 });

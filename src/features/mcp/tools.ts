@@ -2,8 +2,12 @@ import type { AppSupabaseClient } from "@/features/shared/types";
 import { buildFinancialSummary } from "@/features/decision/financial-summary";
 import { executeMcpDirectWrite, getMcpActionRequestStatus } from "@/features/mcp/admin";
 import { getPeriodValue } from "@/features/shared/period";
-import type { Json } from "@/lib/supabase/types";
+import { amountFilterSchema, getAmountRange, matchesAmountCents, type AmountFilters } from "@/features/shared/amount-filter";
+import { allReferencePages } from "@/features/shared/paginated-rows";
+import { outstandingReimbursementCents } from "@/features/reimbursements/interest";
+import type { Json, Reimbursement } from "@/lib/supabase/types";
 import { importTools, isImportTool, validateImportTool, runImportRead, runImportWrite } from "./import-tools";
+import { isReimbursementSettlementTool, reimbursementSettlementTools, runReimbursementSettlementTool, validateReimbursementSettlementTool } from "./reimbursement-settlement";
 import {
   extendedHubTools,
   isExtendedHubTool,
@@ -45,6 +49,9 @@ const sensitiveConfirmation = {
   confirmationText: { type: "string", description: "Use exatamente 'CONFIRMO ALTERAR FATURA QUITADA' somente após confirmação explícita do usuário na conversa." },
 };
 const listSchema = objectSchema({ limit: { type: "integer", minimum: 1, maximum: 100 }, offset: { type: "integer", minimum: 0 } });
+const financialListFields = { ...listSchema.properties, ...amountFilterSchema, personId: uuid, categoryId: uuid, start: date, end: date, status: string };
+const reimbursementListSchema = objectSchema({ ...financialListFields, amountBasis: { type: "string", enum: ["original", "outstanding"] } });
+const financialAmountReads = new Set(["hub_list_accounts", "hub_list_transactions", "hub_list_pending_charges", "hub_list_reimbursements", "hub_list_income"]);
 const periodSchema = objectSchema({ month: { type: "string", pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$" } });
 
 const read = (name: string, description: string, inputSchema = listSchema): Tool => ({
@@ -60,15 +67,15 @@ const write = (name: string, description: string, inputSchema: Record<string, un
 
 const baseHubTools: Tool[] = [
   read("hub_get_financial_summary", "Resumo financeiro calculado pelas mesmas regras do Dashboard e Fluxo de caixa.", periodSchema),
-  read("hub_list_accounts", "Contas a pagar não arquivadas."),
-  read("hub_list_transactions", "Lançamentos de cartão não arquivados."),
-  read("hub_list_pending_charges", "Reembolsos a receber, parciais ou atrasados."),
+  read("hub_list_accounts", "Contas a pagar não arquivadas. Filtra valor, pessoa, período de vencimento e situação.", objectSchema(financialListFields)),
+  read("hub_list_transactions", "Lançamentos de cartão não arquivados. Filtra valor, pessoa, período, cartão, fatura e situação de reembolso.", objectSchema({ ...financialListFields, creditCardId: uuid, invoiceId: uuid })),
+  read("hub_list_pending_charges", "Reembolsos a receber. Filtra por saldo a receber ou pelo valor original com amountBasis=original.", reimbursementListSchema),
   read("hub_list_invoices", "Faturas não arquivadas."),
   read("hub_list_cards", "Cartões do usuário, sem credenciais ou dados de pagamento."),
   read("hub_list_subscriptions", "Assinaturas não arquivadas."),
-  read("hub_list_reimbursements", "Reembolsos não arquivados."),
+  read("hub_list_reimbursements", "Reembolsos não arquivados. Filtra pelo valor original ou pelo saldo com amountBasis=outstanding.", reimbursementListSchema),
   read("hub_list_installments", "Parcelamentos e financiamentos."),
-  read("hub_list_income", "Receitas e entradas, com tipo para distinguir renda livre de dinheiro vinculado."),
+  read("hub_list_income", "Receitas e entradas, com tipo para distinguir renda livre de dinheiro vinculado. Filtra valor, pessoa, período e situação.", objectSchema(financialListFields)),
   read("hub_list_planned_purchases", "Compras planejadas e desejos não arquivados."),
   read("hub_list_goals", "Metas não arquivadas."),
   read("hub_get_weekly_review", "Revisão semanal salva, sem tokens nem dados brutos do Google Tasks.", objectSchema({ weekStart: date }, ["weekStart"])),
@@ -153,7 +160,7 @@ const baseHubTools: Tool[] = [
   }, ["idempotencyKey", "id", "expectedUpdatedAt", "amount", "receivedDate"])),
 ];
 
-export const hubTools: Tool[] = [...baseHubTools, ...extendedHubTools, ...importTools];
+export const hubTools: Tool[] = [...baseHubTools, ...extendedHubTools, ...importTools, ...reimbursementSettlementTools];
 
 const writeNames = new Set(hubTools.filter((tool) => !tool.annotations.readOnlyHint).map((tool) => tool.name));
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -185,6 +192,7 @@ const numeric = (value: unknown, name: string, positive: boolean) => {
 };
 
 export function validateToolArguments(name: string, value: unknown): Arguments {
+  if (isReimbursementSettlementTool(name)) return validateReimbursementSettlementTool(name, value);
   if (isImportTool(name)) return validateImportTool(name, value);
   if (isExtendedHubTool(name)) return validateExtendedToolArguments(name, value);
   const tool = hubTools.find((item) => item.name === name);
@@ -204,7 +212,15 @@ export function validateToolArguments(name: string, value: unknown): Arguments {
   if ("expectedUpdatedAt" in args && (typeof args.expectedUpdatedAt !== "string" || Number.isNaN(Date.parse(args.expectedUpdatedAt)))) throw new Error("expectedUpdatedAt inválido.");
   for (const key of ["description", "title", "name", "project", "notes", "status", "method", "confirmationText", "sourceType", "goalType", "goalKind"]) optionalString(args[key], key);
   for (const key of ["description", "title", "name"]) if (key in args) nonempty(args[key], key);
-  for (const key of ["amount", "expectedAmount"]) if (key in args) numeric(args[key], key, true);
+  if (financialAmountReads.has(name)) {
+    const { error } = getAmountRange(args as AmountFilters);
+    if (error) throw new Error(error);
+    const start = optionalDate(args.start, "start"), end = optionalDate(args.end, "end");
+    if (start && end && start > end) throw new Error("Período invertido.");
+    if (args.amountBasis !== undefined && args.amountBasis !== "original" && args.amountBasis !== "outstanding") throw new Error("amountBasis inválido.");
+  } else {
+    for (const key of ["amount", "expectedAmount"]) if (key in args) numeric(args[key], key, true);
+  }
   for (const key of ["estimatedAmount", "paidAmount", "targetAmount", "currentAmount", "monthlyContribution", "lateInterestRate", "lateFeeAmount"]) if (key in args) numeric(args[key], key, false);
   if ("installmentCount" in args && (!Number.isInteger(args.installmentCount) || Number(args.installmentCount) < 1 || Number(args.installmentCount) > 120)) throw new Error("installmentCount inválido.");
   for (const key of ["isReimbursable", "createReimbursement", "syncLinkedReimbursement", "syncLinkedOrigin", "confirmSensitiveChange", "canDelay", "lateInterestEnabled"]) {
@@ -222,11 +238,51 @@ export async function runReadTool(name: string, args: Arguments, { client, userI
   const limit = Number(args.limit ?? 50);
   const offset = Number(args.offset ?? 0);
   const list = async (table: "accounts_payable" | "credit_cards" | "credit_card_transactions" | "reimbursements" | "credit_card_invoices" | "subscriptions" | "installments" | "income_sources" | "planned_purchases" | "goals", archived = true) => {
-    let query = client.from(table).select("*").eq("user_id", userId);
+    const pendingCharges = name === "hub_list_pending_charges";
+    const amountRange = getAmountRange(args as AmountFilters);
+    const hasRange = amountRange.min !== null || amountRange.max !== null;
+    const byBalance = table === "reimbursements" && hasRange && (args.amountBasis === "outstanding" || pendingCharges && args.amountBasis !== "original");
+    let query = client.from(table).select("*", byBalance ? { count: "exact" } : undefined).eq("user_id", userId);
     if (archived) query = query.is("archived_at", null);
-    const result = await query.range(offset, offset + limit - 1);
-    if (result.error) throw new Error("Não foi possível consultar os dados.");
-    return { items: result.data ?? [], limit, offset };
+    if (pendingCharges) query = query.in("status", ["expected", "partial", "late", "overdue"]);
+    if (financialAmountReads.has(name)) {
+      const statusColumn = table === "credit_card_transactions" ? "reimbursement_status" : "status";
+      const amountColumn = table === "reimbursements" ? "expected_amount" : "amount";
+      if (args.personId) query = query.filter("person_id", "eq", String(args.personId));
+      if (args.categoryId) query = query.filter("category_id", "eq", String(args.categoryId));
+      if (args.status) query = query.filter(statusColumn, "eq", String(args.status));
+      if (args.creditCardId) query = query.filter("credit_card_id", "eq", String(args.creditCardId));
+      if (args.invoiceId) query = query.filter("invoice_id", "eq", String(args.invoiceId));
+      if (!byBalance && amountRange.min !== null) query = query.gte(amountColumn, amountRange.min / 100);
+      if (!byBalance && amountRange.max !== null) query = query.lte(amountColumn, amountRange.max / 100);
+      if (args.start || args.end) {
+        if (table === "income_sources") {
+          const predicate = (column: string) => `and(${[args.start && `${column}.gte.${args.start}`, args.end && `${column}.lte.${args.end}`].filter(Boolean).join(",")})`;
+          query = query.or(`${predicate("expected_date")},${predicate("received_date")}`);
+        } else {
+          const dateColumn = table === "accounts_payable" ? "due_date" : table === "reimbursements" ? "expected_date" : "transaction_date";
+          if (args.start) query = query.gte(dateColumn, String(args.start));
+          if (args.end) query = query.lte(dateColumn, String(args.end));
+        }
+      }
+    }
+    query = query.order("id");
+    const items = byBalance
+      ? (await allReferencePages((first, last) => query.range(first, last)))
+        .filter((row) => {
+          const reimbursement = row as Reimbursement;
+          return matchesAmountCents(["received", "cancelled", "forgiven", "renegotiated", "carried_over"].includes(reimbursement.status)
+            ? 0 : outstandingReimbursementCents(reimbursement), amountRange);
+        }).slice(offset, offset + limit)
+      : await query.range(offset, offset + limit - 1).then(result => {
+        if (result.error) throw new Error("Não foi possível consultar os dados.");
+        return result.data ?? [];
+      });
+    return { items: pendingCharges ? (items as Reimbursement[]).map((row) => ({
+      id: row.id, person_id: row.person_id, description: row.description, expected_amount: row.expected_amount,
+      received_amount: row.received_amount, expected_date: row.expected_date, status: row.status, updated_at: row.updated_at,
+      compensated_amount: row.compensated_amount ?? 0, outstanding_amount: outstandingReimbursementCents(row) / 100,
+    })) : items, limit, offset };
   };
   switch (name) {
     case "hub_get_action_status": {
@@ -245,11 +301,7 @@ export async function runReadTool(name: string, args: Arguments, { client, userI
     case "hub_list_income": return list("income_sources");
     case "hub_list_planned_purchases": return list("planned_purchases");
     case "hub_list_goals": return list("goals");
-    case "hub_list_pending_charges": {
-      const result = await client.from("reimbursements").select("id,person_id,description,expected_amount,received_amount,expected_date,status,updated_at").eq("user_id", userId).is("archived_at", null).in("status", ["expected", "partial", "late", "overdue"]).range(offset, offset + limit - 1);
-      if (result.error) throw new Error("Não foi possível consultar as cobranças.");
-      return { items: result.data ?? [], limit, offset };
-    }
+    case "hub_list_pending_charges": return list("reimbursements");
     case "hub_get_weekly_review": {
       const weekStart = optionalDate(args.weekStart, "weekStart");
       if (!weekStart) throw new Error("weekStart obrigatório.");
@@ -289,6 +341,7 @@ export async function runReadTool(name: string, args: Arguments, { client, userI
 
 export async function runWriteTool(name: string, args: Arguments, { client, userId }: Context) {
   if (!writeNames.has(name)) throw new Error("Operação de escrita desconhecida.");
+  if (isReimbursementSettlementTool(name)) return runReimbursementSettlementTool(name, args, { client, userId });
   if (isImportTool(name)) return runImportWrite(name, args, { client, userId });
   const idempotency = String(args.idempotencyKey);
   const operationArguments = Object.fromEntries(

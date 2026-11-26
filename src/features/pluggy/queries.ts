@@ -17,6 +17,7 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+const strings = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 export async function loadPluggyLedger(client: AppSupabaseClient, owner: string) {
   const [rows, batches, readiness] = await Promise.all([
     allReferencePages((from, to) =>
@@ -49,6 +50,10 @@ export async function loadPluggyLedger(client: AppSupabaseClient, owner: string)
     throw new Error("Não foi possível conferir a disponibilidade da conciliação.");
   const ledger: LedgerEntry[] = rows.map((row) => {
     const metadata = record(row.mapped_data);
+    const group = record(metadata.receipt_group);
+    const receiptGroup = typeof group.id === "string" && typeof group.totalCents === "number" && typeof group.reason === "string"
+      ? { id: group.id, totalCents: group.totalCents, reason: group.reason, sourceKeys: strings(group.sourceKeys), receiptIds: strings(group.receiptIds) }
+      : undefined;
     return {
       sourceKey: String(metadata.source_key),
       origin: {
@@ -67,6 +72,7 @@ export async function loadPluggyLedger(client: AppSupabaseClient, owner: string)
         targetId: row.target_entity_id,
         updatedAt: row.updated_at,
         reviewed: metadata.reviewed === true,
+        ...(receiptGroup ? { receiptGroup } : {}),
       },
     };
   });

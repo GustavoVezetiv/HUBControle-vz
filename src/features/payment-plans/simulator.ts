@@ -1,4 +1,5 @@
 import type { AccountPayable, IncomeSource, Installment, PaymentPlanItem, Reimbursement } from "@/lib/supabase/types";
+import { outstandingReimbursementPrincipal } from "@/features/reimbursements/interest";
 
 export type SimulationInputs = {
   items: PaymentPlanItem[];
@@ -26,7 +27,7 @@ export function calculatePaymentPlanScenario({
     .reduce((sum, item) => sum + Number(item.amount), 0);
   const reimbursementsExpected = reimbursements
     .filter((item) => ["expected", "partial", "late"].includes(item.status))
-    .reduce((sum, item) => sum + Number(item.expected_amount) - Number(item.received_amount), 0);
+    .reduce((sum, item) => sum + outstandingReimbursementPrincipal(item), 0);
   const thirdPartyMoneyExpected = incomeSources
     .filter((item) => item.status === "expected" && item.inflow_kind === "third_party_money")
     .reduce((sum, item) => sum + Number(item.amount), 0);

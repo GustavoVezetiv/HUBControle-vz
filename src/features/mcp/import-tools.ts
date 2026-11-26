@@ -10,7 +10,7 @@ import {
 import { signMcpIntent, verifyMcpIntent } from "./security";
 import { pluggyConfig } from "../pluggy/config";
 import { pluggyDashboard, type PluggyDashboard } from "../pluggy/service";
-import { validateReview } from "../pluggy/reconciliation";
+import { isPluggyOrdinaryCreation, validateReview } from "../pluggy/reconciliation";
 import { lastSyncReport } from "../pluggy/sync-report";
 import { institutions, type InboxReview } from "../pluggy/types";
 import { latestOrganizzeBackup } from "../organizze/backup";
@@ -19,8 +19,10 @@ import { loadOrganizzeReferences } from "../organizze/references";
 import { buildOrganizzePreview } from "../organizze/preview";
 import { buildOrganizzeImport, type ReconciliationDecision } from "../imports/organizze";
 import { identifyBank } from "../imports/bank-identity";
+import { amountFilterSchema, getAmountRange, matchesAmount, matchesAmountCents, type AmountFilters } from "../shared/amount-filter";
 import { prepareMerchantChange } from "../pluggy/merchants";
 import { listReceiptDateCandidates, prepareReceiptLink, receiptSourceMatches, type ReceiptOperation } from "./import-receipts";
+import { prepareReceiptGroup, receiptGroupSourcesStillMatch, type ReceiptGroupOperation } from "./import-receipt-groups";
 import { isPluggyInvoiceKey, pluggyStatement, preparePluggyInvoice } from "./pluggy-invoices";
 import { loadPluggyInvoiceSource } from "../pluggy/invoice-source";
 
@@ -48,6 +50,7 @@ const actions = [
   "ignore",
   "link",
   "link_receipt",
+  "link_receipts_group",
   "apply_pluggy_invoice",
   "create",
   "own_transfer",
@@ -80,7 +83,9 @@ const itemSchema = object(
     ownership: nullable(choices(ownerships)),
     target: choices(["accounts_payable", "income_sources", "credit_card_transactions"]),
     targetId: uuid,
-    reconciliationReason: { ...string, description: "Para link_receipt, justifique a divergência de data e confirme que a origem se refere ao recebimento existente." },
+    reconciliationReason: { ...string, description: "Para link_receipt ou link_receipts_group, indique a evidência que relaciona os créditos aos recebimentos existentes." },
+    additionalSources: { type: "array", minItems: 0, maxItems: 19, items: object({ sourceKey: string, expectedUpdatedAt: string }, ["sourceKey", "expectedUpdatedAt"]), description: "Para link_receipts_group, créditos bancários além da origem principal." },
+    receiptIds: { type: "array", minItems: 1, maxItems: 20, items: uuid, description: "Para link_receipts_group, IDs dos recebimentos existentes no Hub." },
     creditCardId: uuid,
     invoiceId: uuid,
     merchantName: string,
@@ -115,14 +120,14 @@ const tool = (
 export const importTools = [
   tool(invoiceListName,
     "Consulta ciclos de cartão coletados do Meu Pluggy, pagamentos validados e fatura correspondente no Hub. Use sourceKey, expectedUpdatedAt e matchedCardId para propor apply_pluggy_invoice.",
-    object({ institution: choices(institutions.map((bank) => bank.id)), start: date, end: date, ...paging })),
+    object({ institution: choices(institutions.map((bank) => bank.id)), start: date, end: date, ...amountFilterSchema, ...paging })),
   tool(
     "hub_get_import_connections",
     "Estado e cobertura das cinco conexões Meu Pluggy e do histórico Organizze. Consulta os backups existentes.",
   ),
   tool(
     "hub_list_import_movements",
-    "Lista movimentações de origem na Caixa de Entrada. Use sourceKey e expectedUpdatedAt para preparar revisões.",
+    "Lista movimentações de origem na Caixa de Entrada. Filtra valores absolutos em reais ou centavos, banco, período, situação e pessoa do lançamento vinculado. Use sourceKey e expectedUpdatedAt para preparar revisões.",
     object({
       source: choices(["pluggy", "organizze"]),
       institution: choices(institutions.map((bank) => bank.id)),
@@ -131,6 +136,7 @@ export const importTools = [
       start: date,
       end: date,
       status: choices(states),
+      personId: uuid,
       ownership: nullable(choices(ownerships)),
       search: string,
       merchantStatus: choices([
@@ -140,6 +146,7 @@ export const importTools = [
         "unidentified",
         "needs_review",
       ]),
+      ...amountFilterSchema,
       ...paging,
     }),
   ),
@@ -161,7 +168,7 @@ export const importTools = [
   ),
   tool(
     prepareName,
-    "Prepara revisões selecionadas. Para fatura validada use apply_pluggy_invoice com creditCardId e a versão da consulta. Para recebimento com data divergente use link_receipt com targetId e reconciliationReason. Essas ações usam propostas próprias, sem misturar com outras revisões. Para aprendizado use remember_merchant, edit_merchant ou disable_merchant. Apresente a proposta antes de pedir aprovação.",
+    "Prepara revisões selecionadas. Para fatura validada use apply_pluggy_invoice com creditCardId e a versão da consulta. Para recebimento com data divergente use link_receipt com targetId e reconciliationReason. Use link_receipts_group com receiptIds, additionalSources e reconciliationReason para um crédito e vários recebimentos ou vários créditos e um recebimento já registrado. As somas devem coincidir. Essas ações usam propostas próprias, sem misturar com outras revisões. Para aprendizado use remember_merchant, edit_merchant ou disable_merchant. Apresente a proposta antes de pedir aprovação.",
     object(
       {
         items: { type: "array", minItems: 1, maxItems: 20, items: itemSchema },
@@ -200,6 +207,8 @@ function valid(value: unknown, schema: Record<string, unknown>): boolean {
       Number(value) >= Number(schema.minimum) &&
       Number(value) <= Number(schema.maximum)
     );
+  if (schema.type === "number") return typeof value === "number" && Number.isFinite(value) &&
+    value >= Number(schema.minimum ?? -Infinity) && value <= Number(schema.maximum ?? Infinity);
   if (schema.type === "boolean") return typeof value === "boolean";
   if (schema.type === "string") {
     if (typeof value !== "string" || !value.trim() || value.length > 300) return false;
@@ -256,6 +265,8 @@ type Selection = {
   target?: string;
   targetId?: string;
   reconciliationReason?: string;
+  additionalSources?: { sourceKey: string; expectedUpdatedAt: string }[];
+  receiptIds?: string[];
   creditCardId?: string;
   invoiceId?: string;
   merchantName?: string;
@@ -276,10 +287,20 @@ export function validateImportTool(name: string, value: unknown) {
     throw new Error("Período invertido.");
   if (args.sourceKey && !sourceOf(String(args.sourceKey)))
     throw new Error("Origem inválida.");
+  if (name === "hub_list_import_movements" || name === invoiceListName) {
+    const { error } = getAmountRange(args as AmountFilters);
+    if (error) throw new Error(error);
+  }
   if (name === prepareName) {
     const items = args.items as Selection[];
+    const additional = items.flatMap((item) => item.additionalSources ?? []);
+    const allSourceKeys = [...items, ...additional].map((item) => item.sourceKey);
+    const groupReceiptIds = items.flatMap((item) => item.receiptIds ?? []).map((id) => id.toLowerCase());
     if (
-      new Set(items.map((item) => item.sourceKey)).size !== items.length ||
+      new Set(allSourceKeys).size !== allSourceKeys.length ||
+      new Set(groupReceiptIds).size !== groupReceiptIds.length ||
+      additional.some((item) => sourceOf(item.sourceKey) !== "pluggy" || !Number.isFinite(Date.parse(item.expectedUpdatedAt))) ||
+      items.some((item) => item.action !== "link_receipts_group" && (item.additionalSources !== undefined || item.receiptIds !== undefined)) ||
       items.some(
         (item) => item.action === "apply_pluggy_invoice"
           ? !isPluggyInvoiceKey(item.sourceKey) || !/^[a-f0-9]{64}$/.test(item.expectedUpdatedAt ?? "")
@@ -333,6 +354,7 @@ function historyMovements(data: Awaited<ReturnType<typeof sources>>) {
       amount: row.amountCents / 100,
       expectedUpdatedAt: staged?.updatedAt ?? null,
       ownership: target?.ownership ?? staged?.ownership ?? null,
+      personId: target?.personId ?? null,
       status:
         staged && staged.target !== "source_only"
           ? "reconciled"
@@ -351,13 +373,15 @@ function historyMovements(data: Awaited<ReturnType<typeof sources>>) {
 }
 
 export async function runImportRead(name: string, args: Args, ctx: Context) {
+  const amountRange = getAmountRange(args as AmountFilters);
   if (name === invoiceListName) {
     if (pluggyConfig().ownerId !== ctx.userId) throw new Error("Integração indisponível para este usuário.");
     const source = await loadPluggyInvoiceSource(ctx.client, ctx.userId);
     const rows = source.invoices.filter((row) =>
       (!args.institution || row.institutionId === args.institution) &&
       (typeof args.start !== "string" || row.dueDate >= args.start) &&
-      (typeof args.end !== "string" || row.dueDate <= args.end),
+      (typeof args.end !== "string" || row.dueDate <= args.end) &&
+      matchesAmountCents(row.totalCents, amountRange),
     );
     const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? 10);
     return { total: rows.length, offset, limit, items: rows.slice(offset, offset + limit).map((row) => ({
@@ -458,6 +482,9 @@ export async function runImportRead(name: string, args: Args, ctx: Context) {
   }
   const filtered = movements
     .filter((row) => {
+      if (typeof args.personId === "string" && row.personId !== args.personId &&
+        (row.origin !== "pluggy" || !row.groupPersonIds?.includes(args.personId))) return false;
+      if (!matchesAmount(row.origin === "pluggy" && row.currency !== "BRL" ? null : row.amount, amountRange)) return false;
       if (
         args.merchantStatus &&
         (row.origin !== "pluggy" ||
@@ -513,6 +540,7 @@ export async function runImportRead(name: string, args: Args, ctx: Context) {
       description: row.description,
       amount: row.amount,
       status: row.status,
+      personId: row.personId ?? null,
       ownership: row.ownership,
       expectedUpdatedAt: row.expectedUpdatedAt,
       category: row.category,
@@ -573,18 +601,21 @@ export async function runImportWrite(name: string, args: Args, ctx: Context) {
         expectedUpdatedAt?: string;
         invoice?: { cardId: string };
         receipt?: ReceiptOperation;
+        receiptGroup?: ReceiptGroupOperation;
         create?: { target?: string; invoiceDueDate?: string | null } | null;
         link?: { target: string; id: string } | null;
       }[];
       organizzeBackupId?: string;
     };
-    const dedicated = items.some((item) => ["pluggy_invoice", "pluggy_receipt"].includes(item.source));
-    if (dedicated && items.some((item) => !["pluggy_invoice", "pluggy_receipt"].includes(item.source))) {
+    const financialSources = ["pluggy_invoice", "pluggy_receipt", "pluggy_receipt_group"];
+    const inboxSources = ["pluggy", "merchant", "pluggy_receipt", "pluggy_receipt_group"];
+    const dedicated = items.some((item) => financialSources.includes(item.source));
+    if (dedicated && items.some((item) => !financialSources.includes(item.source))) {
       throw new Error("Confirme faturas e recebimentos em proposta separada das outras revisões.");
     }
     if (
       items.some((item) =>
-        ["pluggy", "merchant", "pluggy_invoice", "pluggy_receipt"].includes(item.source)
+        (inboxSources.includes(item.source) || item.source === "pluggy_invoice")
           ? pluggyConfig().ownerId !== userId
           : process.env.ORGANIZZE_HUB_USER_ID !== userId,
       )
@@ -592,7 +623,7 @@ export async function runImportWrite(name: string, args: Args, ctx: Context) {
       throw new Error("Proprietário da integração alterado.");
     if (
       proposal.status === "pending" &&
-      items.some((item) => ["pluggy", "merchant", "pluggy_receipt"].includes(item.source))
+      items.some((item) => inboxSources.includes(item.source))
     ) {
       const dashboard = await pluggyDashboard(client, userId);
       if (dashboard.stagingPending)
@@ -601,6 +632,12 @@ export async function runImportWrite(name: string, args: Args, ctx: Context) {
         );
       for (const item of items) {
         const { link } = item;
+        if (item.source === "pluggy_receipt_group") {
+          if (!item.receiptGroup || !receiptGroupSourcesStillMatch(dashboard, item.receiptGroup)) {
+            throw new Error("Os créditos do grupo mudaram. Consulte novamente e prepare outra proposta.");
+          }
+          continue;
+        }
         if (item.source === "pluggy_receipt") {
           const row = dashboard.movements.find((movement) => movement.sourceKey === item.sourceKey);
           if (!item.receipt || row?.review.updatedAt !== item.expectedUpdatedAt || !receiptSourceMatches(row, item.receipt)) {
@@ -612,6 +649,7 @@ export async function runImportWrite(name: string, args: Args, ctx: Context) {
         const row = dashboard.movements.find((movement) => movement.sourceKey === item.sourceKey);
         if (
           !row || !["expense", "income"].includes(row.kind) ||
+          (item.create && !isPluggyOrdinaryCreation(row)) ||
           (item.create?.target === "credit_card_transactions" &&
             (row.invoiceId || item.create.invoiceDueDate) &&
             (!item.create.invoiceDueDate || item.create.invoiceDueDate !== pluggyBillDueDate(dashboard, row))) ||
@@ -650,7 +688,7 @@ export async function runImportWrite(name: string, args: Args, ctx: Context) {
     return result.data;
   }
   const selections = args.items as Selection[];
-  const isDedicated = (item: Selection) => ["apply_pluggy_invoice", "link_receipt"].includes(item.action);
+  const isDedicated = (item: Selection) => ["apply_pluggy_invoice", "link_receipt", "link_receipts_group"].includes(item.action);
   if (selections.some(isDedicated) && !selections.every(isDedicated)) {
     throw new Error("Prepare faturas e recebimentos em proposta separada das outras revisões.");
   }
@@ -676,6 +714,15 @@ export async function runImportWrite(name: string, args: Args, ctx: Context) {
         continue;
       }
       const source = sourceOf(item.sourceKey);
+      if (item.action === "link_receipts_group") {
+        if (source !== "pluggy" || !data.pluggy?.ready || data.pluggy.stagingPending) {
+          throw new Error("Atualize a Caixa de Entrada do Meu Pluggy antes de conciliar o grupo.");
+        }
+        const prepared = await prepareReceiptGroup(ctx, data.pluggy, item);
+        operations.push({ source: "pluggy_receipt_group", sourceKey: item.sourceKey, receiptGroup: prepared.group });
+        review.push(prepared.review);
+        continue;
+      }
       if (
         source === "merchant" ||
         ["remember_merchant", "edit_merchant", "disable_merchant"].includes(item.action)
@@ -796,10 +843,12 @@ async function preparePluggy(
     throw new Error("Origem já vinculada a um lançamento financeiro.");
   if (item.action === "link_receipt") {
     if (item.target && item.target !== "income_sources") throw new Error("Vincule a um recebimento existente.");
-    if (item.targetId && dashboard.movements.some((other) => other.review.target === "income_sources" && other.review.targetId === item.targetId)) {
+    const targetId = item.targetId;
+    if (targetId && dashboard.movements.some(({ review }) => (review.target === "income_sources" && review.targetId === targetId) ||
+      review.receiptGroup?.receiptIds.includes(targetId))) {
       throw new Error("Recebimento já vinculado a outra movimentação Meu Pluggy.");
     }
-    const { receipt, ...summary } = await prepareReceiptLink({ client, userId }, row, item.targetId, item.reconciliationReason);
+    const { receipt, ...summary } = await prepareReceiptLink({ client, userId }, row, targetId, item.reconciliationReason);
     return {
       operation: { source: "pluggy_receipt", sourceKey: row.sourceKey, expectedUpdatedAt: item.expectedUpdatedAt, receipt },
       review: {
@@ -836,6 +885,9 @@ async function preparePluggy(
     own_transfer: "own_transfer",
     invoice_payment: "invoice_payment",
   }[item.action] as InboxReview["state"];
+  if (item.action === "create" && item.targetId) {
+    throw new Error("Há um registro indicado. Use a ação de vínculo para conciliá-lo ou prepare a criação sem targetId.");
+  }
   if (
     state === "reconciled" &&
     !row.candidates.some(
@@ -850,7 +902,7 @@ async function preparePluggy(
     throw new Error("Selecione uma correspondência compatível com a conta ou cartão.");
   const classification = validateReview(
     row,
-    { state, ownership, categoryId, target: item.target, targetId: item.targetId },
+    { state, ownership, categoryId, target: item.action === "create" ? undefined : item.target, targetId: item.targetId },
     categoryIds,
   );
   const link =
@@ -859,20 +911,11 @@ async function preparePluggy(
       : null;
   let create = null;
   if (item.action === "create") {
-    if (
-      !item.ownership ||
-      item.confirmOrdinaryMovement !== true ||
-      row.bankStatus !== "POSTED" ||
-      row.currency !== "BRL" ||
-      !["expense", "income"].includes(row.kind) ||
-      !row.amount ||
-      row.candidates.length ||
-      (row.review.state !== "new" && row.review.state !== "pending")
-    )
+    if (!item.ownership || item.confirmOrdinaryMovement !== true || !isPluggyOrdinaryCreation(row))
       throw new Error(
         "Criação exige titularidade explícita, natureza confirmada, movimento liquidado e nenhuma correspondência existente.",
       );
-    const amount = Math.abs(row.amount);
+    const amount = Math.abs(row.amount!);
     const description = row.description.trim().slice(0, 300);
     const common = {
       amount,
@@ -947,6 +990,7 @@ async function preparePluggy(
           status: "paid",
         },
       };
+    if (item.target && item.target !== create.target) throw new Error("O destino de criação é incompatível com a movimentação.");
   }
   return {
     operation: {

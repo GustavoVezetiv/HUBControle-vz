@@ -6,14 +6,14 @@ import type {
   ReimbursementRow,
   ReimbursementTransaction,
 } from "./types";
+import { emptyAmountFilter, getAmountRange, matchesAmount, type AmountFilterFields } from "../shared/amount-filter";
+import { outstandingReimbursementPrincipal } from "./interest";
 
-export type AdvancedReimbursementFilters = {
+export type AdvancedReimbursementFilters = AmountFilterFields & {
   balanceFilter: string;
   maturityFilter: string;
   recurrenceFilter: string;
   cardFilter: string;
-  minAmount: string;
-  maxAmount: string;
 };
 
 export const defaultAdvancedReimbursementFilters: AdvancedReimbursementFilters = {
@@ -21,8 +21,7 @@ export const defaultAdvancedReimbursementFilters: AdvancedReimbursementFilters =
   maturityFilter: "all",
   recurrenceFilter: "all",
   cardFilter: "all",
-  minAmount: "",
-  maxAmount: "",
+  ...emptyAmountFilter,
 };
 
 function normalize(value: string) {
@@ -34,16 +33,7 @@ function normalize(value: string) {
 }
 
 export function getAmountRangeError(minAmount: string, maxAmount: string) {
-  const min = minAmount === "" ? null : Number(minAmount);
-  const max = maxAmount === "" ? null : Number(maxAmount);
-  if (
-    (min !== null && (!Number.isFinite(min) || min < 0)) ||
-    (max !== null && (!Number.isFinite(max) || max < 0))
-  )
-    return "Informe valores válidos, maiores ou iguais a zero.";
-  if (min !== null && max !== null && min > max)
-    return "O saldo mínimo não pode ser maior que o máximo.";
-  return null;
+  return getAmountRange({ minAmount, maxAmount }).error;
 }
 
 export function filterReimbursementRows(
@@ -64,7 +54,7 @@ export function filterReimbursementRows(
   },
   today: string,
 ) {
-  if (getAmountRangeError(filters.minAmount, filters.maxAmount)) return [];
+  const amountRange = getAmountRange(filters);
   const people = new Map(refs.people.map((person) => [person.id, person]));
   const categories = new Map(refs.categories.map((category) => [category.id, category]));
   const cards = new Map(refs.cards.map((card) => [card.id, card]));
@@ -84,9 +74,7 @@ export function filterReimbursementRows(
     "carried_over",
   ]);
   return rows.filter((row) => {
-    const remaining = closed.has(row.status)
-      ? 0
-      : Math.max(Number(row.expected_amount) - Number(row.received_amount), 0);
+    const remaining = closed.has(row.status) ? 0 : outstandingReimbursementPrincipal(row);
     const open = remaining > 0.009;
     const recurring = row.is_recurring || Boolean(row.recurrence_parent_id);
     const cardId =
@@ -145,10 +133,7 @@ export function filterReimbursementRows(
           !row.credit_card_transaction_id &&
           !row.credit_card_invoice_id) ||
         filters.cardFilter === cardId) &&
-      (filters.minAmount === "" ||
-        Math.round(remaining * 100) >= Math.round(Number(filters.minAmount) * 100)) &&
-      (filters.maxAmount === "" ||
-        Math.round(remaining * 100) <= Math.round(Number(filters.maxAmount) * 100))
+      matchesAmount(remaining, amountRange)
     );
   });
 }

@@ -143,3 +143,15 @@ export function validateReview(
     target: input.state === "reconciled" ? input.target : null,
   };
 }
+
+export function isPluggyOrdinaryCreation(row: PluggyPreview["movements"][number] & { review: InboxReview }) {
+  if (row.bankStatus !== "POSTED" || row.currency !== "BRL" || !row.amount || !Number.isFinite(row.amount) ||
+    row.candidates.length || row.review.targetId || !["new", "pending"].includes(row.review.state)) return false;
+  const operation = normalizeDescription(row.operationType ?? "").replace(/[^a-z0-9]+/g, "_");
+  const description = normalizeDescription(row.description);
+  if (/^(?:own_transfer|internal_transfer|pix_interno|transferencia_entre_contas_proprias|pagamento_fatura|estorno(?:_tecnico)?|cashback|technical_reversal|informational|informativo)$/.test(operation) ||
+    /^(?:investment|investimento|aplicacao|resgate)(?:_|$)/.test(operation) ||
+    /^(?:pix interno|transferencia (?:interna|entre contas(?: proprias)?)|pagamento (?:da |de )?fatura)\b/.test(description)) return false;
+  return row.kind === "income" ? row.accountType === "BANK" && row.direction === "CREDIT"
+    : row.kind === "expense" && ["BANK", "CREDIT"].includes(row.accountType ?? "") && row.direction === "DEBIT";
+}

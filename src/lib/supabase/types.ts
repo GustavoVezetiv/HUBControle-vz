@@ -247,6 +247,7 @@ export type Reimbursement = UserOwnedRow & ArchiveFields & {
   description: string | null;
   expected_amount: number;
   received_amount: number;
+  compensated_amount?: number;
   late_interest_enabled: boolean;
   late_interest_rate: number;
   late_interest_frequency: "daily" | "monthly";
@@ -736,6 +737,7 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+        mcp_confirm_reimbursement_settlement: { Args: { p_user_id: string; p_request_id: string; p_signature: string }; Returns: Json };
         mcp_confirm_import_reviews: { Args: { p_user_id: string; p_request_id: string; p_signature: string }; Returns: Json };
         mcp_confirm_pluggy_financial_reviews: { Args: { p_user_id: string; p_request_id: string; p_signature: string }; Returns: Json };
         pluggy_inbox_ready: { Args: Record<string, never>; Returns: boolean };

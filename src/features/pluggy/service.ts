@@ -148,6 +148,7 @@ export async function pluggyDashboard(
   const proposals = suggestRules(history, references.categories);
   const merchantHistory = indexMerchantHistory(proposals);
   const merchants = data.merchants ?? [];
+  const linkedPeople = new Map(references.movements.map((movement) => [`${movement.table}:${movement.id}`, movement.personId ?? null]));
   const movements = views
     .flatMap((view, index) =>
       (view?.movements ?? []).map((row) => {
@@ -186,6 +187,11 @@ export async function pluggyDashboard(
           bank: config.items[index].name,
           institutionId: config.items[index].id,
           review,
+          personId: review.targetId ? (linkedPeople.get(`${review.target}:${review.targetId}`) ?? null) : null,
+          groupPersonIds: [...new Set((entry?.review.receiptGroup?.receiptIds ?? []).flatMap((receiptId) => {
+            const personId = linkedPeople.get(`income_sources:${receiptId}`);
+            return personId ? [personId] : [];
+          }))],
           classification,
           merchant,
           selectedCategoryId: review.reviewed
@@ -222,6 +228,7 @@ export async function pluggyDashboard(
       })),
     ),
     categories: references.categories,
+    people: references.people ?? [],
     rules: data.rules,
     proposals,
     merchants,

@@ -6,6 +6,7 @@ import { safeLogCreate, safeLogFieldDiffs } from "@/features/audit/logger";
 import { inflowKindFromType } from "@/features/income-sources/types";
 import type { AppSupabaseClient } from "@/features/shared/types";
 import { archiveRecord, restoreArchivedRecord } from "@/features/shared/archive";
+import { paginatedRows } from "@/features/shared/paginated-rows";
 
 export type GenerateRecurringIncomeSourcesResult = {
   created: number;
@@ -14,7 +15,8 @@ export type GenerateRecurringIncomeSourcesResult = {
 };
 
 export async function listIncomeSources(client: AppSupabaseClient) {
-  return client.from("income_sources").select("*").is("archived_at", null).order("expected_date", { ascending: true });
+  return paginatedRows((from, to) => client.from("income_sources").select("*", { count: "exact" }).is("archived_at", null)
+    .order("expected_date", { ascending: true }).order("id").range(from, to));
 }
 
 export async function createIncomeSource(

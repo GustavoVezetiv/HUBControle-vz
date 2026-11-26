@@ -23,6 +23,7 @@ export type InboxReview = {
   target?: string | null;
   updatedAt?: string;
   reviewed?: boolean;
+  receiptGroup?: { id: string; sourceKeys: string[]; receiptIds: string[]; totalCents: number; reason: string };
 };
 export type ClassificationRule = {
   id: string;

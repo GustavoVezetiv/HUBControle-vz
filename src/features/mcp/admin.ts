@@ -87,7 +87,11 @@ export async function executeMcpDirectWrite(input: {
   toolName: string;
   arguments: Json;
 }) {
-  const result = await createMcpAdminClient().rpc("mcp_execute_direct_write_v2", {
+  // The deployed V2 dispatcher does not include the original account tools.
+  // V1 owns their validation, shared idempotency table and audit trail.
+  const rpc = input.toolName === "hub_create_account" || input.toolName === "hub_update_account"
+    ? "mcp_execute_direct_write_v1" : "mcp_execute_direct_write_v2";
+  const result = await createMcpAdminClient().rpc(rpc, {
     p_user_id: input.userId,
     p_idempotency_key: input.idempotencyKey,
     p_tool_name: input.toolName,
@@ -99,6 +103,12 @@ export async function executeMcpDirectWrite(input: {
 
 export async function confirmMcpImportReview(userId: string, id: string, signature: string, dedicated = false) {
   return createMcpAdminClient().rpc(dedicated ? "mcp_confirm_pluggy_financial_reviews" : "mcp_confirm_import_reviews", {
+    p_user_id: userId, p_request_id: id, p_signature: signature,
+  });
+}
+
+export async function confirmReimbursementSettlement(userId: string, id: string, signature: string) {
+  return createMcpAdminClient().rpc("mcp_confirm_reimbursement_settlement", {
     p_user_id: userId, p_request_id: id, p_signature: signature,
   });
 }

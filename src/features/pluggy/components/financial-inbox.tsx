@@ -19,6 +19,8 @@ import {
   RotateCw,
 } from "lucide-react";
 import { ActionButton, inputClassName } from "@/features/shared/crud-ui";
+import { AmountFilterInput } from "@/features/shared/amount-filter-fields";
+import { emptyAmountFilter, getAmountRange, matchesAmount } from "@/features/shared/amount-filter";
 import {
   inboxSummary,
   movementDisposition,
@@ -119,6 +121,8 @@ export function FinancialInbox({
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState("");
   const [filter, setFilter] = useState("");
+  const [amountFilter, setAmountFilter] = useState(emptyAmountFilter);
+  const [personFilter, setPersonFilter] = useState("");
   const [mobileFilters, setMobileFilters] = useState(false);
   const [page, setPage] = useState(0);
   const { topRef, bottomRef, changePage } = usePaginationScroll(page);
@@ -399,6 +403,8 @@ export function FinancialInbox({
     setSearch("");
     setKind("");
     setFilter("");
+    setAmountFilter(emptyAmountFilter);
+    setPersonFilter("");
     setFlow("");
     setAllQueues(false);
     setStart(initialStart());
@@ -420,11 +426,14 @@ export function FinancialInbox({
   }
   const categoryNames = new Map(data?.categories.map((item) => [item.id, item.name]));
   const searchText = normalizeDescription(search);
+  const amountRange = getAmountRange(amountFilter);
   const hasFilters = Boolean(
     bank ||
     searchText ||
     kind ||
     filter ||
+    personFilter ||
+    Object.values(amountFilter).some(Boolean) ||
     flow ||
     allQueues ||
     start !== initialStart() ||
@@ -434,6 +443,8 @@ export function FinancialInbox({
   const scoped = (data?.movements ?? []).filter(
     (row) =>
       (!bank || row.institutionId === bank) &&
+      (!personFilter || row.personId === personFilter || row.groupPersonIds?.includes(personFilter)) &&
+      matchesAmount(row.currency === "BRL" ? row.amount : null, amountRange) &&
       (!row.date || ((!start || row.date >= start) && (!end || row.date <= end))),
   );
   const counts = inboxSummary(scoped);
@@ -925,7 +936,23 @@ export function FinancialInbox({
                     )}
                   </select>
                 </label>
+                {mobileFilters && data?.people?.length ? (
+                  <label className="order-6">
+                    <span className="sr-only">Pessoa do lançamento vinculado</span>
+                    <select className={inputClassName} value={personFilter} onChange={(event) => {
+                      setPersonFilter(event.target.value);
+                      setPage(0);
+                    }}>
+                      <option value="">Todas as pessoas vinculadas</option>
+                      {data.people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+                    </select>
+                  </label>
+                ) : null}
               </div>
+              {mobileFilters ? <div className="mb-4"><AmountFilterInput value={amountFilter} onChange={(change) => {
+                setAmountFilter(change);
+                setPage(0);
+              }} /></div> : null}
               <div
                 className={`mb-4 flex-wrap items-end gap-3 ${mobileFilters ? "flex" : "hidden"}`}
               >

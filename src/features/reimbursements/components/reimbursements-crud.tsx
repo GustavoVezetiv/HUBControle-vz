@@ -25,7 +25,7 @@ import {
   type PersonDebtViewMode,
 } from "@/features/reimbursements/debt-summary";
 import { getFifthBusinessDayOfNextMonth, getReimbursementToday } from "@/features/reimbursements/carryover-date";
-import { defaultAdvancedReimbursementFilters, filterReimbursementRows, getAmountRangeError, type AdvancedReimbursementFilters } from "@/features/reimbursements/filters";
+import { defaultAdvancedReimbursementFilters, filterReimbursementRows, type AdvancedReimbursementFilters } from "@/features/reimbursements/filters";
 import { AdvancedReimbursementFiltersPanel } from "@/features/reimbursements/components/advanced-reimbursement-filters";
 import { PersonSearchSelect, ReimbursementCategorySelect as CategorySelect, reimbursementStatusChoices } from "@/features/reimbursements/components/reimbursement-selects";
 import { SearchableSelect } from "@/features/shared/searchable-select";
@@ -371,7 +371,7 @@ export function ReimbursementsCrud() {
       maturityFilter: preferenceString(preference.maturityFilter, ["all", "late", "today", "week", "undated"], "all"),
       recurrenceFilter: preferenceString(preference.recurrenceFilter, ["all", "recurring", "single"], "all"),
       cardFilter: preferenceText(preference.cardFilter, "all"),
-      minAmount: preferenceText(preference.minAmount), maxAmount: preferenceText(preference.maxAmount),
+      amount: preferenceText(preference.amount), minAmount: preferenceText(preference.minAmount), maxAmount: preferenceText(preference.maxAmount),
     });
     setPeopleSummaryView(preferenceString(preference.peopleSummaryView, reimbursementSummaryViews, "open_period"));
     setIncludePreviousDebt(preference.includePreviousDebt === true);
@@ -645,8 +645,14 @@ export function ReimbursementsCrud() {
     }
 
     const amount = Number(values.amount || 0);
-    if (amount <= 0 || !values.date) {
+    if (!Number.isFinite(amount) || amount <= 0 || !values.date) {
       setFeedback({ type: "error", message: "Valor e data do recebimento são obrigatórios." });
+      return;
+    }
+    const effectiveDate = new Date(`${values.date}T12:00:00`);
+    const totalOpenBeforeReceipt = calculateReimbursementInterest(receiveModal.reimbursement, effectiveDate).totalOpen;
+    if (amount > totalOpenBeforeReceipt) {
+      setFeedback({ type: "error", message: "O valor recebido ultrapassa o saldo em aberto." });
       return;
     }
 
@@ -673,13 +679,12 @@ export function ReimbursementsCrud() {
       }
 
       const nextReceivedAmount = Number(receiveModal.reimbursement.received_amount || 0) + amount;
-      const totalOpenBeforeReceipt = getOpenAmount(receiveModal.reimbursement);
       const result = await updateReimbursement(client, receiveModal.reimbursement.id, {
         ...reimbursementToFormValues(receiveModal.reimbursement),
         received_amount: String(nextReceivedAmount),
         received_date: values.date,
         status: amount >= totalOpenBeforeReceipt ? "received" : "partial",
-        income_source_id: entry.data.id,
+        income_source_id: receiveModal.reimbursement.income_source_id ?? entry.data.id,
       });
 
       if (result.error) {
@@ -735,7 +740,7 @@ export function ReimbursementsCrud() {
   async function handleStatusUpdate(reimbursement: ReimbursementRow, status: string) {
     const patch: Partial<ReimbursementFormValues> = { status };
 
-    if (status === "received" && (!Number(reimbursement.received_amount) || !reimbursement.received_date)) {
+    if (status === "received" && getOpenAmount(reimbursement) > 0 && (!Number(reimbursement.received_amount) || !reimbursement.received_date)) {
       const remaining = getOpenAmount(reimbursement);
       const amountRaw = window.prompt(
         "Informe o valor recebido para marcar este reembolso como recebido.",
@@ -1145,7 +1150,6 @@ export function ReimbursementsCrud() {
           </select></FieldShell>
         </div>
         <AdvancedReimbursementFiltersPanel filters={advancedFilters} cards={cards} onChange={setAdvancedFilters} />
-        {getAmountRangeError(advancedFilters.minAmount, advancedFilters.maxAmount) ? <p role="alert" className="mt-3 text-sm text-danger-600">{getAmountRangeError(advancedFilters.minAmount, advancedFilters.maxAmount)}</p> : null}
         <p className="mt-3 text-xs text-ink-600 dark:text-slate-400">{filteredReimbursements.length} de {reimbursementsInView.length} reembolsos na lista. Os filtros também são aplicados ao relatório.</p>
         <div className="mt-4">
           <ViewPreferenceActions onSave={handleSaveViewPreference} onRestore={handleRestoreViewPreference} onClearFilters={handleClearFilters} />
@@ -1323,7 +1327,7 @@ export function ReimbursementsCrud() {
                       ) : (
                         <div>
                           <span>{formatCurrency(Number(reimbursement.expected_amount))}</span>
-                          {interest.isAccruing ? <span className="mt-1 block text-xs font-medium text-amberRisk-600">Atualizado: {formatCurrency(interest.totalOpen + Number(reimbursement.received_amount || 0))}</span> : null}
+                          {interest.isAccruing ? <span className="mt-1 block text-xs font-medium text-amberRisk-600">Atualizado: {formatCurrency(interest.totalOpen + Number(reimbursement.received_amount || 0) + Number(reimbursement.compensated_amount || 0))}</span> : null}
                         </div>
                       )}
                     </td>
@@ -1331,6 +1335,7 @@ export function ReimbursementsCrud() {
                       {allowQuickTableEdit ? (
                         <QuickEditInput type="number" value={String(reimbursement.received_amount)} onCommit={(value) => void handleQuickUpdate(reimbursement, { received_amount: value })} />
                       ) : formatCurrency(Number(reimbursement.received_amount))}
+                      {Number(reimbursement.compensated_amount || 0) > 0 ? <span className="mt-1 block text-xs">Compensado {formatCurrency(Number(reimbursement.compensated_amount))}</span> : null}
                     </td>
                     <td className="px-4 py-3 text-ink-600">
                       {allowQuickTableEdit ? (

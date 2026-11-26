@@ -572,7 +572,15 @@ export function InboxMovementRow({
                   </dd>
                 </div>
               ) : null}
-              {row.review.targetId ? (
+              {row.review.receiptGroup ? (
+                <div>
+                  <dt>Conciliação agrupada</dt>
+                  <dd>
+                    {row.review.receiptGroup.sourceKeys.length} créditos · {row.review.receiptGroup.receiptIds.length} recebimentos · {money(row.review.receiptGroup.totalCents / 100)}
+                  </dd>
+                  <dd>{row.review.receiptGroup.reason}</dd>
+                </div>
+              ) : row.review.targetId ? (
                 <div>
                   <dt>Registro vinculado</dt>
                   <dd>{row.review.targetId}</dd>
