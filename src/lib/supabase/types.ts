@@ -205,6 +205,7 @@ export type CreditCardInvoice = UserOwnedRow & ArchiveFields & {
   third_party_amount: number;
   paid_amount: number;
   paid_at: string | null;
+  pluggy_statement: Json | null;
   notes: string | null;
 };
 
@@ -736,6 +737,7 @@ export type Database = {
     Views: Record<string, never>;
     Functions: {
         mcp_confirm_import_reviews: { Args: { p_user_id: string; p_request_id: string; p_signature: string }; Returns: Json };
+        mcp_confirm_pluggy_financial_reviews: { Args: { p_user_id: string; p_request_id: string; p_signature: string }; Returns: Json };
         pluggy_inbox_ready: { Args: Record<string, never>; Returns: boolean };
         stage_pluggy_rows: { Args: { p_rows: Json }; Returns: Json };
         review_pluggy_row: { Args: { p_source_key: string; p_review: Json; p_expected_updated_at: string }; Returns: Json };

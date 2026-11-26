@@ -669,7 +669,7 @@ export async function generateLinkedEntryFromReimbursement(
 export async function recalculateInvoiceTotal(client: AppSupabaseClient, userId: string, invoiceId: string) {
   const invoiceResult = await client
     .from("credit_card_invoices")
-    .select("id,status")
+    .select("id,status,total_amount,pluggy_statement")
     .eq("user_id", userId)
     .eq("id", invoiceId)
     .is("archived_at", null)
@@ -678,6 +678,10 @@ export async function recalculateInvoiceTotal(client: AppSupabaseClient, userId:
   if (invoiceResult.error || !invoiceResult.data) {
     console.error("Erro técnico ao buscar fatura para recalcular total:", invoiceResult.error);
     return { totalAmount: 0, error: invoiceResult.error ?? { message: "Fatura não encontrada." } };
+  }
+
+  if (invoiceResult.data.pluggy_statement) {
+    return { totalAmount: Number(invoiceResult.data.total_amount), error: null, skipped: true };
   }
 
   if (invoiceResult.data.status === "paid") {

@@ -22,6 +22,7 @@ type InvoicePreviewSource = Pick<
   | "reimbursable_amount"
   | "third_party_amount"
   | "paid_amount"
+  | "pluggy_statement"
 >;
 
 type InvoicePreviewTransaction = Pick<
@@ -60,6 +61,7 @@ export type FinancialInvoiceRecalculationRow = {
   dueDate: string;
   status: string;
   isPaid: boolean;
+  isPluggyManaged: boolean;
   changed: boolean;
   current: FinancialInvoiceDerivedTotals;
   recalculated: FinancialInvoiceDerivedTotals;
@@ -117,7 +119,7 @@ export async function buildFinancialRecalculationPreview(
   const [invoiceResult, transactionResult, reimbursementResult, purchaseResult, cardsResult] = await Promise.all([
     client
       .from("credit_card_invoices")
-      .select("id,credit_card_id,reference_month,due_date,status,total_amount,personal_amount,reimbursable_amount,third_party_amount,paid_amount")
+      .select("id,credit_card_id,reference_month,due_date,status,total_amount,personal_amount,reimbursable_amount,third_party_amount,paid_amount,pluggy_statement")
       .eq("user_id", userId)
       .is("archived_at", null),
     client
@@ -154,6 +156,7 @@ export async function buildFinancialRecalculationPreview(
 
   const invoiceRows = (invoiceResult.data ?? []).map((invoice: InvoicePreviewSource) => {
     const transactions = transactionsByInvoiceId.get(invoice.id) ?? [];
+    const isPluggyManaged = Boolean(invoice.pluggy_statement);
     const recalculated = deriveInvoiceTotals(transactions);
     const current = {
       totalAmount: Number(invoice.total_amount || 0),
@@ -161,6 +164,7 @@ export async function buildFinancialRecalculationPreview(
       reimbursableAmount: Number(invoice.reimbursable_amount || 0),
       thirdPartyAmount: Number(invoice.third_party_amount || 0),
     };
+    if (isPluggyManaged) recalculated.totalAmount = current.totalAmount;
 
     return {
       invoiceId: invoice.id,
@@ -169,6 +173,7 @@ export async function buildFinancialRecalculationPreview(
       dueDate: invoice.due_date,
       status: invoice.status,
       isPaid: invoice.status === "paid",
+      isPluggyManaged,
       changed: !sameInvoiceTotals(current, recalculated),
       current,
       recalculated,
@@ -248,7 +253,7 @@ export async function executeFinancialRecalculation(
     const updateResult = await client
       .from("credit_card_invoices")
       .update({
-        total_amount: row.recalculated.totalAmount,
+        ...(row.isPluggyManaged ? {} : { total_amount: row.recalculated.totalAmount }),
         personal_amount: row.recalculated.personalAmount,
         reimbursable_amount: row.recalculated.reimbursableAmount,
         third_party_amount: row.recalculated.thirdPartyAmount,

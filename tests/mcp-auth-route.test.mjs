@@ -34,7 +34,7 @@ export function createHarness(options = {}) {
     NEXT_PUBLIC_SITE_URL: fixtureOrigin,
     ...options.env,
   };
-  const client = Object.freeze({ fixtureOnly: true });
+  const client = options.client ?? Object.freeze({ fixtureOnly: true });
   const user = Object.freeze({ id: "fixture-user-simulated" });
   const modules = new Map();
   const sandbox = vm.createContext({
@@ -241,6 +241,149 @@ function registerTests() {
     assert.equal(writes, 1);
   });
 
+  test("MCP previews a receipt with a divergent date and requires the signed, unchanged credit", async () => {
+    const fixtureId = "a08b786b-894c-4e06-a657-203a9cbba401";
+    const sourceKey = `pluggy:${fixtureId}:${fixtureId}:${fixtureId}`;
+    const targetId = "3f372b74-3e18-419a-88b2-c12d2a434456";
+    const version = "2026-11-21T12:00:00Z";
+    const sourceDate = "2026-11-21";
+    const recordedDate = "2026-11-01";
+    const movement = {
+      sourceKey, date: sourceDate, amount: 200, description: "Pix sintético", kind: "income", origin: "pluggy", bank: "Nubank", institutionId: "nubank",
+      direction: "CREDIT", accountType: "BANK", bankStatus: "POSTED", currency: "BRL", operationType: "PIX",
+      review: { state: "pending", updatedAt: version, reviewed: false }, classification: { categoryId: null }, candidates: [],
+    };
+    const canonical = { id: targetId, name: "Reembolso sintético", amount: 200, received_date: recordedDate, updated_at: version, inflow_kind: "reimbursement", linked_reimbursement_id: fixtureId };
+    const requests = new Map();
+    let confirms = 0;
+    let ownerId;
+    const harness = createHarness({
+      realHandlers: true,
+      env: { MCP_CONFIRMATION_SECRET: "fixture-only-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" },
+      client: { from(table) {
+        assert.equal(table, "income_sources");
+        const predicates = [];
+        const query = {
+          select: () => query,
+          eq(column, value) { predicates.push([column, value]); return query; },
+          is: (column, value) => { assert.equal(column, "archived_at"); assert.equal(value, null); return query; },
+          order: () => query,
+          async limit() {
+            assert.deepEqual(predicates, [["user_id", ownerId], ["status", "received"], ["amount", 200]]);
+            return { data: [canonical] };
+          },
+          async maybeSingle() {
+            assert.deepEqual(predicates, [["user_id", ownerId], ["status", "received"], ["id", targetId]]);
+            return { data: canonical };
+          },
+        };
+        return query;
+      } },
+      modules: {
+        [resolve(projectRoot, "src/features/pluggy/config.ts")]: { pluggyConfig: () => ({ ownerId }) },
+        [resolve(projectRoot, "src/features/pluggy/service.ts")]: { pluggyDashboard: async () => ({ movements: [movement], categories: [], ready: true, stagingPending: false }) },
+      },
+      admin: {
+        createMcpActionRequest: async (proposal) => requests.set(proposal.id, { ...proposal, status: "pending" }),
+        getMcpActionRequest: async (_owner, id) => ({ data: requests.get(id) }),
+        confirmMcpImportReview: async (_owner, id, _signature, dedicated) => {
+          const request = requests.get(id);
+          assert.equal(dedicated, true);
+          if (request.status === "completed") return { data: request.result };
+          confirms++;
+          request.status = "completed";
+          request.result = { items: [{ sourceKey, ok: true, result: { financialWrites: 0, reimbursementDeduction: 0 } }] };
+          return { data: request.result };
+        },
+      },
+    });
+    ownerId = harness.user.id;
+    const call = async (name, args, token = SIMULATED_TOKENS.full) => (await harness.request("tools/call", { name, arguments: args }, { token })).body.result;
+    const detail = await call("hub_get_import_movement", { sourceKey }, SIMULATED_TOKENS.read);
+    assert.equal(detail.structuredContent.receiptDateCandidates[0].recordedDate, recordedDate);
+    assert.equal(detail.structuredContent.receiptDateCandidates[0].linkedReimbursement, true);
+    const selection = { sourceKey, action: "link_receipt", expectedUpdatedAt: version, targetId };
+    const withoutReason = await call("hub_prepare_import_reviews", { items: [selection] });
+    assert.equal(withoutReason.structuredContent.confirmationId, null);
+    const reason = "Comprovante confirma a diferença entre as duas datas.";
+    const draft = (await call("hub_prepare_import_reviews", { items: [{ ...selection, reconciliationReason: reason }] })).structuredContent;
+    const confirmationId = draft.confirmationId;
+    assert.ok(confirmationId);
+    assert.equal(draft.items[0].financialWrites, 0);
+    assert.equal(draft.items[0].reimbursementDeduction, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(requests.get(confirmationId).arguments.items[0])), {
+      source: "pluggy_receipt", sourceKey, expectedUpdatedAt: version,
+      receipt: { id: targetId, version, recordedDate, reason, sourceDate, amountCents: 20000 },
+    });
+    const approve = { confirmationId, confirmationText: "CONFIRMO CONCILIAR" };
+    const noApproval = await call("hub_confirm_import_reviews", { ...approve, confirmationText: "sim" });
+    assert.equal(noApproval.isError, true);
+    movement.amount = 201;
+    const changed = await call("hub_confirm_import_reviews", approve);
+    assert.equal(changed.isError, true);
+    assert.equal(confirms, 0);
+    movement.amount = 200;
+    const confirmed = await call("hub_confirm_import_reviews", approve);
+    assert.equal(confirmed.structuredContent.items[0].result.reimbursementDeduction, 0);
+    assert.deepEqual((await call("hub_confirm_import_reviews", approve)).structuredContent, confirmed.structuredContent);
+    assert.equal(confirms, 1);
+    assert.equal(canonical.received_date, recordedDate);
+    assert.equal(canonical.amount, 200);
+  });
+
+  test("MCP prepares a validated bank invoice and rejects approval after the statement changes", async () => {
+    const cardId = "13da59df-229d-4cb4-94c2-a0aa63c401ef";
+    const sourceKey = `pluggy:${cardId}:${cardId}:bill:${cardId}`;
+    const cycle = {
+      sourceKey, institutionId: "xp", sourceStatus: "reported", matchedCardId: cardId,
+      sourceConflict: false, totalCents: 35000, paidCents: 12000, outstandingCents: 23000,
+      dueDate: "2026-11-10", closingDate: "2026-10-28", capturedAt: "2026-11-21T12:00:00Z",
+      previousBalanceCents: 5000, interestCents: 300, iofCents: 100, feeCents: 200,
+      payments: [{ id: "fixture-payment", date: "2026-11-10", amountCents: 12000 }], unassignedPayments: [],
+    };
+    const requests = new Map();
+    let calls = 0;
+    let ownerId;
+    const harness = createHarness({
+      realHandlers: true,
+      env: { MCP_CONFIRMATION_SECRET: "fixture-only-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" },
+      modules: {
+        [resolve(projectRoot, "src/features/pluggy/config.ts")]: { pluggyConfig: () => ({ ownerId }) },
+        [resolve(projectRoot, "src/features/pluggy/invoice-source.ts")]: { loadPluggyInvoiceSource: async () => ({
+          invoices: [cycle], official: [], cards: [{ id: cardId, name: "XP sintético", closing_day: 28, due_day: 10, updated_at: "2026-11-21T12:00:00Z" }],
+        }) },
+      },
+      admin: {
+        createMcpActionRequest: async (proposal) => requests.set(proposal.id, { ...proposal, status: "pending" }),
+        getMcpActionRequest: async (_owner, id) => ({ data: requests.get(id) }),
+        confirmMcpImportReview: async (_owner, id, _signature, dedicated) => {
+          assert.equal(dedicated, true);
+          calls++;
+          return { data: { confirmationId: id } };
+        },
+      },
+    });
+    ownerId = harness.user.id;
+    const call = async (name, args) => (await harness.request("tools/call", { name, arguments: args })).body.result;
+    const read = (await call("hub_list_pluggy_invoices", { institution: "xp", start: "2026-11-01" })).structuredContent;
+    const { expectedUpdatedAt } = read.items[0];
+    const selection = { sourceKey, action: "apply_pluggy_invoice", expectedUpdatedAt, creditCardId: cardId };
+    const draft = (await call("hub_prepare_import_reviews", { items: [selection] })).structuredContent;
+    assert.ok(draft.confirmationId);
+    assert.equal(draft.items[0].after.referenceMonth, "2026-10-01");
+    assert.equal(draft.items[0].after.previousBalanceCents, 5000);
+    assert.equal(draft.items[0].after.paidCents, 12000);
+    assert.equal(calls, 0);
+    const confirmation = { confirmationId: draft.confirmationId, confirmationText: "CONFIRMO CONCILIAR" };
+    cycle.totalCents = 35500;
+    assert.match((await call("hub_confirm_import_reviews", confirmation)).content[0].text, /dados da fatura mudaram/);
+    assert.equal(calls, 0);
+    cycle.totalCents = 35000;
+    cycle.capturedAt = "2026-11-22T12:00:00Z";
+    assert.equal((await call("hub_confirm_import_reviews", confirmation)).structuredContent.confirmationId, draft.confirmationId);
+    assert.equal(calls, 1);
+  });
+
   for (const method of ["initialize", "tools/list"]) {
     for (const [label, token] of [["missing", null], ["invalid", SIMULATED_TOKENS.invalid]]) {
       test(`${method} keeps HTTP 401 discovery protected with a ${label} simulated token`, async () => {
@@ -297,14 +440,14 @@ function registerTests() {
     assertNoExecution(harness);
   });
 
-  test("the authenticated real catalogue contains 82 tools and OAuth security schemes", async () => {
+  test("the authenticated real catalogue contains 83 tools and OAuth security schemes", async () => {
     const harness = createHarness();
     const { response, body } = await harness.request("tools/list");
     assert.equal(response.status, 200);
     const listed = body.result.tools;
-    assert.equal(listed.length, 82);
-    assert.equal(new Set(listed.map((tool) => tool.name)).size, 82);
-    for (const name of ["hub_list_people", "hub_list_categories", "hub_archive_record", "hub_import_subscriptions"]) {
+    assert.equal(listed.length, 83);
+    assert.equal(new Set(listed.map((tool) => tool.name)).size, 83);
+    for (const name of ["hub_list_people", "hub_list_categories", "hub_archive_record", "hub_import_subscriptions", "hub_list_pluggy_invoices"]) {
       assert.ok(listed.some((tool) => tool.name === name), `Missing requested tool: ${name}`);
     }
     for (const tool of listed) {
@@ -318,11 +461,11 @@ function registerTests() {
     assertNoExecution(harness);
   });
 
-  test("disabling writes preserves the 29 real read tools", async () => {
+  test("disabling writes preserves the 30 real read tools", async () => {
     const harness = createHarness({ writesEnabled: false });
     const { response, body } = await harness.request("tools/list");
     assert.equal(response.status, 200);
-    assert.equal(body.result.tools.length, 29);
+    assert.equal(body.result.tools.length, 30);
     assert.ok(body.result.tools.every((tool) => tool.annotations.readOnlyHint));
     assertNoExecution(harness);
   });

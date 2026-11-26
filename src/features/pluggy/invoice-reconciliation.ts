@@ -16,6 +16,8 @@ export type PluggyInvoicePreview = {
   closingDate: string | null;
   capturedAt: string;
   sourceStatus: "reported" | "provisional";
+  matchedCardId: string | null;
+  sourceConflict: boolean;
   totalCents: number | null;
   paidCents: number | null;
   outstandingCents: number | null;
@@ -63,7 +65,7 @@ function daysBetween(a: string, b: string) {
   return (Date.parse(a) - Date.parse(b)) / dayMs;
 }
 
-type Bill = { providerId: string; dueDate: string; capturedAt: string; raw: Raw; payments: Payment[]; unassignedPayments: Payment[]; paymentUncertainty: boolean; alerts: string[] };
+type Bill = { providerId: string; dueDate: string; capturedAt: string; raw: Raw; payments: Payment[]; unassignedPayments: Payment[]; paymentUncertainty: boolean; sourceConflict: boolean; alerts: string[] };
 
 function attributePayments(bills: Bill[]) {
   const seen = new Map<string, { payment: Payment; reports: Set<number>; conflicting: boolean }>();
@@ -214,10 +216,11 @@ export function buildPluggyInvoicePreview(snapshot: PluggySnapshot, cards: Card[
       const already = byDueDate.get(dueDate);
       const capturedAt = observedAt ?? snapshot.fetchedAt;
       if (already && already.providerId !== providerId) {
+        already.sourceConflict = true;
         already.alerts.push("A origem apresentou mais de uma fatura para o vencimento; conferir os identificadores antes de conciliar.");
         if (capturedAt > already.capturedAt) Object.assign(already, { providerId, capturedAt, raw });
       } else if (!already || capturedAt >= already.capturedAt) {
-        byDueDate.set(dueDate, { providerId, dueDate, raw, capturedAt, payments: [], unassignedPayments: [], paymentUncertainty: false, alerts: already?.alerts ?? [] });
+        byDueDate.set(dueDate, { providerId, dueDate, raw, capturedAt, payments: [], unassignedPayments: [], paymentUncertainty: false, sourceConflict: already?.sourceConflict ?? false, alerts: already?.alerts ?? [] });
       }
     }
     const bills = [...byDueDate.values()].sort((a, b) => a.dueDate.localeCompare(b.dueDate));
@@ -259,6 +262,7 @@ export function buildPluggyInvoicePreview(snapshot: PluggySnapshot, cards: Card[
         sourceKey: `${identity}:bill:${bill.providerId}`,
         institutionId: snapshot.institution, institution, cardName, dueDate: bill.dueDate,
         closingDate: date(bill.raw.billClosingDate), capturedAt: bill.capturedAt, sourceStatus: "reported",
+        matchedCardId: card?.id ?? null, sourceConflict: bill.sourceConflict,
         totalCents, paidCents, outstandingCents, purchasesCents, ...parts, priorOutstandingCents: null,
         payments: billPayments, unassignedPayments: bill.unassignedPayments,
         alerts: unique(bill.alerts), match,
@@ -276,6 +280,7 @@ export function buildPluggyInvoicePreview(snapshot: PluggySnapshot, cards: Card[
         sourceKey: `${identity}:provisional:${openDate}`, institutionId: snapshot.institution, institution,
         cardName, dueDate: openDate, closingDate: date(creditData.balanceCloseDate), capturedAt: snapshot.fetchedAt,
         sourceStatus: "provisional", totalCents: null, paidCents: null, outstandingCents: null,
+        matchedCardId: card?.id ?? null, sourceConflict: false,
         previousBalanceCents: null, priorOutstandingCents: null, financedBalanceCents: null, purchasesCents: null,
         interestCents: null, iofCents: null, feeCents: null, payments: [], unassignedPayments: [], match,
         alerts: ["Vencimento informado para um ciclo aberto. Total, pagamentos e saldo aguardam o extrato da fatura."],

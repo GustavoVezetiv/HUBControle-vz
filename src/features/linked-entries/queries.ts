@@ -31,7 +31,7 @@ export async function checkCashAvailabilityForPayment(
       .is("archived_at", null),
     client
       .from("accounts_payable")
-      .select("amount")
+      .select("amount,source_type,credit_card_invoice_id")
       .eq("user_id", userId)
       .eq("status", "paid")
       .gte("paid_at", `${periodStart}T00:00:00.000Z`)
@@ -39,11 +39,10 @@ export async function checkCashAvailabilityForPayment(
       .is("archived_at", null),
     client
       .from("credit_card_invoices")
-      .select("paid_amount")
+      .select("id,paid_amount,paid_at,pluggy_statement")
       .eq("user_id", userId)
       .in("status", ["paid", "partial"])
-      .gte("paid_at", `${periodStart}T00:00:00.000Z`)
-      .lte("paid_at", `${periodEnd}T23:59:59.999Z`)
+      .or(`and(paid_at.gte.${periodStart}T00:00:00.000Z,paid_at.lte.${periodEnd}T23:59:59.999Z),pluggy_statement.not.is.null`)
       .is("archived_at", null),
   ]);
 
@@ -61,8 +60,22 @@ export async function checkCashAvailabilityForPayment(
   }
 
   const inflows = (incomesResult.data ?? []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-  const paidAccounts = (accountsResult.data ?? []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-  const paidInvoices = (invoicesResult.data ?? []).reduce((sum, item) => sum + Number(item.paid_amount || 0), 0);
+  const accountedPluggyInvoices = new Set<string>();
+  let paidInvoices = 0;
+  for (const invoice of invoicesResult.data ?? []) {
+    const payments = pluggyPayments(invoice.pluggy_statement);
+    if (payments && payments.reduce((sum, payment) => sum + payment.amountCents, 0) === Math.round(Number(invoice.paid_amount) * 100)) {
+      accountedPluggyInvoices.add(invoice.id);
+      const cents = payments.reduce((sum, payment) =>
+        payment.date >= periodStart && payment.date <= periodEnd ? sum + payment.amountCents : sum, 0);
+      paidInvoices += cents / 100;
+    } else if (invoice.paid_at && invoice.paid_at.slice(0, 10) >= periodStart && invoice.paid_at.slice(0, 10) <= periodEnd) {
+      paidInvoices += Number(invoice.paid_amount || 0);
+    }
+  }
+  const paidAccounts = (accountsResult.data ?? []).reduce((sum, item) =>
+    item.source_type === "invoice_payment" && item.credit_card_invoice_id && accountedPluggyInvoices.has(item.credit_card_invoice_id)
+      ? sum : sum + Number(item.amount || 0), 0);
   const outflows = paidAccounts + paidInvoices;
   const available = inflows - outflows;
 
@@ -78,6 +91,17 @@ export async function checkCashAvailabilityForPayment(
     },
     error: null,
   };
+}
+
+function pluggyPayments(statement: Json | null) {
+  if (!statement || typeof statement !== "object" || Array.isArray(statement) || !Array.isArray(statement.payments)) return null;
+  return statement.payments.flatMap((payment) => {
+    if (!payment || typeof payment !== "object" || Array.isArray(payment)) return [];
+    const { date, amountCents } = payment;
+    return typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      typeof amountCents === "number" && Number.isSafeInteger(amountCents) && amountCents > 0
+      ? [{ date, amountCents }] : [];
+  });
 }
 
 export async function createLinkedEntry(

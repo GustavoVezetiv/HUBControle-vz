@@ -266,6 +266,34 @@ e os vínculos de reembolsos do Hub permanecem no fluxo existente.
 
 Leituras de referência e limitações do provedor. [Faturas e pagamentos](https://v2.docs.pluggy.ai/pt/docs/products/credit-card-bills) · [Contas de cartão](https://docs.pluggy.ai/en/docs/products/accounts) · [Movimentações e parcelas](https://docs.pluggy.ai/en/docs/products/credit-card-installments).
 
+### Faturas oficiais e recebimentos pelo MCP
+
+- `hub_list_pluggy_invoices` consulta ciclos por instituição e vencimento. Use
+  `sourceKey`, `expectedUpdatedAt` e `matchedCardId` da consulta. A versão da
+  origem muda se os valores mudarem. Um ciclo provisório, com pagamentos
+  ambíguos ou sem valor pago verificável fica disponível para conferência.
+- Em `hub_prepare_import_reviews`, use `apply_pluggy_invoice` com a chave,
+  a versão e `creditCardId`. Revise a comparação com a fatura oficial e confirme
+  com `hub_confirm_import_reviews` e `CONFIRMO CONCILIAR`. A operação registra o
+  total e o valor pago acumulado do banco, as datas e as parcelas de pagamento,
+  além dos encargos e saldos informados em `credit_card_invoices.pluggy_statement`.
+  Compras, contas a pagar e reembolsos existentes conservam seus vínculos. Os
+  recálculos locais continuam atualizando a composição das compras da fatura.
+- Para um crédito já lançado no Hub, `hub_get_import_movement` mostra
+  `receiptDateCandidates` de mesmo valor e data divergente. Use `link_receipt`
+  com `targetId` e `reconciliationReason` na proposta própria. A confirmação
+  grava o vínculo e a auditoria com ambas as datas. O recebimento oficial e
+  seus abatimentos permanecem como registrados.
+- Faturas ou recebimentos podem compartilhar uma proposta entre si. Prepare
+  as outras revisões em lote separado. Confirmações repetidas devolvem o resultado
+  registrado. Mudanças na versão, conflitos de ciclo ou um recebimento já
+  vinculado a outro crédito Pluggy exigem nova revisão. Faturas quitadas,
+  canceladas e arquivadas ficam protegidas.
+
+Para publicar este fluxo, aplique primeiro a migration
+`20261126024655_mcp_pluggy_financial_reviews.sql` no ambiente autorizado.
+Ela instala a proteção do extrato e a RPC de confirmação acessível pelo servidor.
+
 O histórico Organizze oficial possui 1.555 movimentações, 110 categorias e 20 tags,
 com período solicitado até 22/10/2026. Ele é lido do arquivo, agora com os registros
 mais recentes primeiro. A consulta real a `/api/organizze/preview?action=extract`

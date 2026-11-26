@@ -1678,13 +1678,13 @@ test("card invoice preview API checks the owner before private reads and never e
         return { is: () => ({ order }), order };
       } }) }),
     }) },
-    "@/features/pluggy/backup": { accumulatedPluggyBackups: async (userId, itemIds) => {
+    "./backup": { accumulatedPluggyBackups: async (userId, itemIds) => {
       backupReads++;
       assert.equal(userId, owner);
       assert.equal(itemIds[0], itemId);
       return new Map();
     } },
-    "@/features/pluggy/service": { pluggyToday: () => "2026-11-25" },
+    "./service": { pluggyToday: () => "2026-11-25" },
   }, { PLUGGY_HUB_USER_ID: owner, PLUGGY_XP_ITEM_ID: itemId })("src/app/api/pluggy/invoices/route.ts");
   assert.equal(route.POST, undefined);
   assert.equal((await route.GET()).status, 401);
