@@ -16,4 +16,6 @@ Os links abrem a tarefa no Google Tasks ou os detalhes da tarefa no Hub quando a
 
 A aba consulta as tabelas existentes com a sessão do usuário. As leituras incluem as coletas e os eventos do período e a última coleta completa anterior à janela, para identificar uma reabertura logo no início. A paginação tem ordem estável e verifica a contagem de cada página. Uma leitura truncada ou que muda de contagem durante a consulta permite tentar novamente. Nenhuma alteração é feita no Google Tasks.
 
+A leitura do histórico busca até três páginas ao mesmo tempo e processa as observações na ordem em que ocorreram. A análise semanal só exibe uma espera inferida pelo Gemini quando ela tem uma referência de tarefa e um trecho verificável. Se o Gemini indicar a mesma tarefa como ação e espera, o Hub retira a ação e indica a dúvida.
+
 `node --test tests/weekly-retrospective.test.mjs` valida os intervalos, datas de conclusão, reaberturas, agrupamento, esperas e leitura de múltiplas páginas.

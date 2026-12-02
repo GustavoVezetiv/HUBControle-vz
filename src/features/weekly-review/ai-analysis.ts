@@ -448,7 +448,7 @@ export async function requestGeminiWeeklyAnalysis(input: WeeklyAiInputSummary, c
       .map((part: { text?: string }) => part.text ?? "").join("");
     const data = resolveRecommendations(text, context, asOf);
     if (data) return { data, error: null };
-    return { data: null, error: { message: hitLimit ? "O Gemini atingiu o limite de saída antes de concluir a análise." : "O Gemini devolveu uma recomendação sem correspondência válida com as tarefas. Gere a análise novamente." } };
+    return { data: null, error: { message: hitLimit ? "O Gemini atingiu o limite de saída antes de concluir a análise." : "Não foi possível confirmar uma lista de ações com referências válidas e sem contradições. Tente atualizar a análise novamente." } };
   } catch {
     return { data: null, error: { message: "Falha de conexão com o Gemini ou tempo de resposta excedido. Tente novamente." } };
   }

@@ -4,23 +4,29 @@ import { loadLastFullSync, loadReviewTasks } from "@/features/weekly-review/quer
 import { retrospectiveEvidence, retrospectiveRange, type Change, type CoverageRun, type RetrospectivePeriod } from "@/features/weekly-review/retrospective";
 import type { RoutineTaskList } from "@/lib/supabase/types";
 
-// Process pages in order so thousands of snapshots need not be retained in the browser.
+// Fetch a bounded batch concurrently; evidence must still see snapshots in chronological order.
 export async function visitRetrospectivePages<T>(
   query: (from: number, to: number) => PromiseLike<{ data: T[] | null; count: number | null; error: unknown }>,
   consume: (row: T) => void,
 ) {
   const size = 500;
-  let offset = 0;
-  let expected: number | null = null;
-  for (;;) {
+  const parallel = 3;
+  async function readPage(offset: number, expected?: number) {
     const { data, count, error } = await query(offset, offset + size - 1);
-    if (error || !data || count === null || (expected !== null && count !== expected) || data.length !== Math.min(size, count - offset)) {
+    if (error || !data || count === null || !Number.isSafeInteger(count) || (expected !== undefined && count !== expected) ||
+        data.length !== Math.min(size, count - offset)) {
       throw new Error("A leitura do período ficou incompleta. Atualize a retrospectiva.");
     }
-    data.forEach(consume);
-    offset += data.length;
-    if (offset === count) return;
-    expected = count;
+    return { data, count };
+  }
+  const first = await readPage(0);
+  first.data.forEach(consume);
+  for (let start = size; start < first.count; start += size * parallel) {
+    const pending = [];
+    const end = Math.min(start + size * parallel, first.count);
+    for (let offset = start; offset < end; offset += size) pending.push(readPage(offset, first.count));
+    const pages = await Promise.all(pending);
+    for (const page of pages) page.data.forEach(consume);
   }
 }
 

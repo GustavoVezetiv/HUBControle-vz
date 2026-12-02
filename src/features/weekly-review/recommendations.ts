@@ -176,30 +176,58 @@ export function resolveRecommendations(text: string, context: RecommendationCont
   if (!answer.uncertainties.every((line: unknown) => typeof line === "string" && line.trim().length > 0)) return null;
   const uncertainties = (answer.uncertainties as string[]).slice(0, 4).map(line => line.trim());
   const waiting = [...context.blocked];
-  if (!Array.isArray(answer.waiting) || answer.waiting.length > 6) return null;
-  for (const entry of answer.waiting) {
-    if (!isRecord(entry) || typeof entry.evidence !== "string" || !entry.evidence.trim()) return null;
-    const candidate = context.candidates.find(candidate => candidate.evidence.ref === entry.ref);
-    if (!candidate) return null;
+  const candidates = new Map(context.candidates.map(candidate => [candidate.evidence.ref, candidate]));
+  // Even an unverified wait can contradict an action. Only verified quotes can be displayed.
+  const mentionedWaits = new Set<string>();
+  const verifiedWaits = new Set<string>();
+  const waitingRows = Array.isArray(answer.waiting) ? answer.waiting : [answer.waiting];
+  let unverifiedWait = false;
+  for (const entry of waitingRows) {
+    if (typeof entry === "string") {
+      for (const ref of entry.match(/\bT[1-9]\d*\b/g) ?? []) {
+        if (candidates.has(ref)) mentionedWaits.add(ref);
+      }
+    }
+    const ref = isRecord(entry) && typeof entry.ref === "string" ? entry.ref : null;
+    const candidate = ref ? candidates.get(ref) : null;
+    if (ref && candidate) mentionedWaits.add(ref);
+    if (!Array.isArray(answer.waiting) || !isRecord(entry) || !ref || !candidate || typeof entry.evidence !== "string") {
+      unverifiedWait ||= entry != null;
+      continue;
+    }
+    if (verifiedWaits.has(ref)) continue;
     const task = candidate.task;
-    const excerpt = entry.evidence.trim().slice(0, 240);
-    if (![task.title, task.notes ?? ""].some(field => normalized(field).includes(normalized(excerpt))) || waiting.some(other => other.taskId === task.id)) return null;
+    const excerpt = entry.evidence.trim();
+    if (!excerpt || excerpt.length > 240 || ![task.title, task.notes ?? ""].some(field => field.includes(excerpt))) {
+      unverifiedWait = true;
+      continue;
+    }
+    if (verifiedWaits.size >= 6) continue;
+    verifiedWaits.add(ref);
     waiting.push({ taskId: task.id, title: task.title, href: taskHref(task), updatedAt: task.updated_at_google, dependency: excerpt, source: "analysis" });
   }
   // A shorter ranking is legitimate only if the model explains the missing evidence.
-  if (answer.items.length < Math.min(3, context.candidates.length - (waiting.length - context.blocked.length)) && !uncertainties.length) return null;
+  if (answer.items.length < Math.min(3, context.candidates.length - verifiedWaits.size) && !uncertainties.length) return null;
   const items: WeeklyRecommendation[] = [];
+  const selected = new Set<string>();
   for (const item of answer.items) {
     if (!isRecord(item) || typeof item.reason !== "string" || !item.reason.trim() || typeof item.firstStep !== "string" || !item.firstStep.trim() ||
         (item.missingInfo != null && typeof item.missingInfo !== "string")) return null;
-    const task = context.candidates.find(candidate => candidate.evidence.ref === item.ref)?.task;
-    if (!task || items.some(existing => existing.taskId === task.id) || waiting.some(other => other.taskId === task.id)) return null;
+    const ref = item.ref;
+    if (typeof ref !== "string" || selected.has(ref)) return null;
+    const task = candidates.get(ref)?.task;
+    if (!task) return null;
+    selected.add(ref);
+    if (mentionedWaits.has(ref)) continue;
     const missing = typeof item.missingInfo === "string" ? item.missingInfo.trim() : "";
     items.push({
       taskId: task.id, title: task.title, href: taskHref(task), updatedAt: task.updated_at_google, dueDate: task.due_date,
       reason: item.reason.trim(), firstStep: item.firstStep.trim(), missingInfo: missing || (!task.due_date ? "Prazo não registrado." : null),
     });
   }
+  if (!items.length && (selected.size > 0 || verifiedWaits.size < candidates.size)) return null;
+  if (items.length < selected.size) uncertainties.push("Sugestões mencionadas também como espera foram retiradas das ações. Confira a dependência antes de começar.");
+  if (unverifiedWait) uncertainties.push("O Gemini indicou uma espera sem referência ou trecho verificável. Esse motivo foi omitido.");
   if (context.omitted) uncertainties.push(`A seleção considerou ${context.candidates.length} tarefas abertas priorizadas por prazo e lista. Outras ${context.omitted} ficaram fora desta análise.`);
   return { asOf, items, waiting, uncertainties: Array.from(new Set(uncertainties)) };
 }

@@ -282,6 +282,32 @@ const semanticAnswer = { items: [], uncertainties: [], waiting: [{ ref: "T1", ev
 assert.equal(resolveRecommendations(JSON.stringify(semanticAnswer), semanticContext, asOf).waiting[0].source, "analysis");
 assert.equal(resolveRecommendations(JSON.stringify({ ...semanticAnswer, waiting: [{ ref: "T1", evidence: "Inventada" }] }), semanticContext, asOf), null);
 assert.equal(resolveRecommendations(JSON.stringify({ ...semanticAnswer, items: [responseBody.items[0]] }), semanticContext, asOf), null);
+const mixedContext = recommendationContext([...examples, semantic], new Map(), asOf);
+const semanticRef = mixedContext.candidates.find(candidate => candidate.task.id === semantic.id).evidence.ref;
+const mixedItems = context.candidates.map(({ task }, index) => ({
+  ...responseBody.items[index], ref: mixedContext.candidates.find(candidate => candidate.task.id === task.id).evidence.ref,
+}));
+const verifiedWait = { ref: semanticRef, evidence: semantic.notes };
+const mixedAnswer = { items: mixedItems, waiting: [null, "depende do cliente", { ref: "desconhecida", evidence: "inventada" }, verifiedWait, verifiedWait], uncertainties: [] };
+const resolveMixed = (overrides = {}) => resolveRecommendations(JSON.stringify({ ...mixedAnswer, ...overrides }), mixedContext, asOf);
+const partial = resolveMixed();
+assert.deepEqual(Array.from(partial.items, item => item.taskId), ["overdue", "soon", "undated"]);
+assert.equal(partial.waiting.filter(item => item.taskId === semantic.id).length, 1);
+assert.ok(partial.waiting.some(item => item.taskId === "blocked"), "explicit waits survive a malformed optional model wait");
+assert.ok(!JSON.stringify(partial).includes("inventada"));
+assert.ok(resolveMixed({ waiting: "descrição livre sem referência" }).items.length === 3);
+assert.ok(resolveMixed({ waiting: undefined }).items.length === 3);
+const conflicting = { ref: mixedItems[0].ref, evidence: "trecho inexistente" };
+for (const wait of [conflicting, { ref: conflicting.ref, evidence: examples[0].notes }, conflicting.ref + " está aguardando"]) {
+  const result = resolveMixed({ waiting: [wait] });
+  assert.deepEqual(Array.from(result.items, item => item.taskId), ["soon", "undated"]);
+  assert.match(result.uncertainties.join(" "), /retiradas das ações/);
+}
+assert.equal(resolveMixed({ waiting: mixedItems.map(item => ({ ref: item.ref, evidence: "inventada" })) }), null);
+assert.equal(resolveMixed({ items: [{ ...mixedItems[0], ref: "inventado" }, ...mixedItems.slice(1)] }), null);
+assert.equal(resolveMixed({ items: [{ ...mixedItems[0], reason: "" }, ...mixedItems.slice(1)], waiting: [conflicting] }), null);
+assert.equal(resolveMixed({ items: [mixedItems[0], mixedItems[0], mixedItems[2]], waiting: [conflicting] }), null);
+assert.ok(!resolveMixed({ waiting: [{ ...verifiedWait, evidence: semantic.notes.toUpperCase() }] }).waiting.some(item => item.taskId === semantic.id), "a model wait must quote the source literally");
 
 const streamStages = [];
 const streamed = createProgressResponse(async report => { report("Lendo"); report("Verificando referências"); return { saved: true }; });
@@ -361,6 +387,13 @@ for (const run of [{ ...goodRun, tasks_seen: 0 }, goodRun]) {
 fullSync = { ...goodRun, status: "failed" };
 assert.equal((await loadLastFullSync(simulatedClient, "user-1")).data, null);
 fullSync = null;
+fetchFixture = async () => Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{
+  text: JSON.stringify({ ...responseBody, waiting: responseBody.items.map(item => ({ ref: item.ref, evidence: "não consta nas notas" })) }),
+}] } }] });
+const contradicted = await generate(false);
+assert.match(contradicted.error.message, /referências válidas e sem contradições/);
+assert.equal(JSON.stringify(storedSummary), saved, "an unconfirmed ranking must preserve the saved review");
+assert.equal(saves, 1);
 for (const [content, valid] of [[JSON.stringify(responseBody), true], ['{"items":[', false]]) {
   fetchFixture = async () => Response.json({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: content }] } }] });
   const result = await requestGeminiWeeklyAnalysis(exampleInput, context, asOf);

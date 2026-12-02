@@ -101,6 +101,49 @@ test("reads more than 500 rows and rejects truncated or concurrently changed sca
   await assert.rejects(visitRetrospectivePages((from, to) => ({ ...query(from, to), count: from ? 1200 : 1201 }), () => {}), /incompleta/);
 });
 
+test("three pages may finish backwards but are consumed in order before requesting the next batch", async () => {
+  const all = Array.from({ length: 2651 }, (_, index) => index);
+  const requested = [], finished = [], consumed = [];
+  const release = new Map();
+  const reading = visitRetrospectivePages(async (from, to) => {
+    requested.push(from);
+    if (from > 0 && from < 2000) await new Promise(resolve => release.set(from, resolve));
+    finished.push(from);
+    return { data: all.slice(from, to + 1), count: all.length, error: null };
+  }, row => consumed.push(row));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requested, [0, 500, 1000, 1500]);
+  release.get(1500)();
+  release.get(1000)();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(consumed.length, 500);
+  assert.deepEqual(finished, [0, 1500, 1000]);
+  release.get(500)();
+  await reading;
+  assert.deepEqual(requested, [0, 500, 1000, 1500, 2000, 2500]);
+  assert.deepEqual(consumed, all);
+});
+
+test("a concurrent insertion or abort discards the entire in-flight batch", async () => {
+  const all = Array.from({ length: 2150 }, (_, index) => index);
+  for (const failure of ["new row", "abort"]) {
+    const consumed = [], requested = [];
+    const controller = new AbortController();
+    const reading = visitRetrospectivePages(async (from, to) => {
+      requested.push(from);
+      if (from === 1000) {
+        await new Promise(resolve => setImmediate(resolve));
+        if (failure === "abort") { controller.abort(); controller.signal.throwIfAborted(); }
+        return { data: all.slice(from, to + 1), count: all.length + 1, error: null };
+      }
+      return { data: all.slice(from, to + 1), count: all.length, error: null };
+    }, row => consumed.push(row));
+    await assert.rejects(reading, failure === "abort" ? { name: "AbortError" } : /incompleta/);
+    assert.equal(consumed.length, 500);
+    assert.deepEqual(requested, [0, 500, 1000, 1500]);
+  }
+});
+
 test("a task can advance two separate projects even when the lists have identical names", () => {
   const evidence = retrospectiveEvidence(period, [task("a", { google_task_list_id: "new" })], [
     { google_task_list_id: "old", title: "Projetos" }, { google_task_list_id: "new", title: "Projetos" },
@@ -132,6 +175,7 @@ test("the report queries the selected window and preceding full snapshot, with o
     routine_task_snapshots: [snapshot("old", at(-11), at(-500)), snapshot("old", at(61), null), ...observations],
   };
   const calls = [];
+  const signal = new AbortController().signal;
   const client = { from(table) {
     let rows = tables[table].map((row, id) => ({ ...row, id, user_id: owner }));
     const orders = [];
@@ -145,7 +189,8 @@ test("the report queries the selected window and preceding full snapshot, with o
       in(key, values) { rows = rows.filter(row => values.includes(row[key])); return this; },
       order(key) { orders.push(key); return this; },
       range(from, limit) { offset = from; to = limit; return this; },
-      abortSignal() {
+      abortSignal(actual) {
+        assert.equal(actual, signal);
         assert.ok(scope.some(([key, value]) => key === "user_id" && value === owner));
         assert.equal(orders.at(-1), "id");
         calls.push([table, offset]);
@@ -156,7 +201,7 @@ test("the report queries the selected window and preceding full snapshot, with o
     return select;
   } };
   const data = { tasks: [task("old", { last_seen_at: at(62) })], lastFullSync: { ...latest, id: 1 } };
-  const report = await loadRetrospective(client, owner, data, "7d", new AbortController().signal);
+  const report = await loadRetrospective(client, owner, data, "7d", signal);
   assert.equal(report.deliveries.length, 501);
   assert.equal(report.reopened.length, 1);
   assert.equal(report.reopened[0].id, "old");
