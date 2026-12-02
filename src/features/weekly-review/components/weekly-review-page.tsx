@@ -690,7 +690,15 @@ function WeeklyAiAnalysisSection({
         <p className="mb-3 text-sm text-ink-600 dark:text-slate-300">Sem registro de uma sincronização completa. As recomendações usam as tarefas disponíveis no Hub.</p>
       ) : null}
       {noCurrentOpen ? (
-        <EmptyState title="Nenhuma tarefa aberta na última sincronização" description={lastFullSync?.tasks_seen === 0 ? "O Google Tasks devolveu uma lista vazia. As tarefas das sincronizações anteriores continuam no histórico." : "O Google Tasks não retornou tarefas abertas visíveis para recomendar. As conclusões continuam no histórico."} />
+        <>
+          <EmptyState title="Nenhuma tarefa aberta na última sincronização" description={lastFullSync?.tasks_seen === 0 ? "O Google Tasks devolveu uma lista vazia. As tarefas das sincronizações anteriores continuam no histórico." : "A cópia da última sincronização completa não contém tarefas abertas visíveis para recomendar."} />
+          {aiSummary?.summary_text ? (
+            <details className="mt-3 text-sm text-ink-600 dark:text-slate-300">
+              <summary className="w-fit cursor-pointer font-medium">Ver análise anterior como histórico</summary>
+              <p className="mt-2 whitespace-pre-wrap">{aiSummary.summary_text}</p>
+            </details>
+          ) : null}
+        </>
       ) : hidden ? (
         <button type="button" className="text-sm font-semibold underline underline-offset-4" onClick={() => setHidden(false)}>Mostrar análise</button>
       ) : recommendations ? (
