@@ -37,9 +37,7 @@ export function getGoogleTasksOAuthConfig(): GoogleTasksOAuthConfig | null {
   };
 }
 
-export function buildGoogleTasksAuthUrl(state: string) {
-  const config = getGoogleTasksOAuthConfig();
-
+export function buildGoogleTasksAuthUrl(state: string, config = getGoogleTasksOAuthConfig()) {
   if (!config) {
     return { url: null, error: "Configure GOOGLE_TASKS_CLIENT_ID, GOOGLE_TASKS_CLIENT_SECRET e GOOGLE_TASKS_TOKEN_ENCRYPTION_KEY." };
   }
@@ -50,7 +48,6 @@ export function buildGoogleTasksAuthUrl(state: string) {
     response_type: "code",
     scope: googleTasksReadonlyScope,
     access_type: "offline",
-    include_granted_scopes: "true",
     prompt: "consent",
     state,
   });

@@ -1304,6 +1304,8 @@ Escopo usado:
 
 Se a revisão indicar que a sincronização parou, use **Conectar Google Tasks** e depois **Sincronizar agora**. O acesso ao Tasks usa OAuth próprio. Em projetos externos do Google com a tela de consentimento em teste, o token de renovação desse escopo expira após sete dias. [Expiração do OAuth no Google](https://developers.google.com/identity/protocols/oauth2#expiration)
 
+Conclua o consentimento no mesmo navegador em que o iniciou. Cada tentativa de conexão tem validade de 30 minutos e é identificada separadamente, inclusive quando há mais de uma aba aberta. Se a tentativa expirar, abra **Reconectar Google Tasks** na revisão para começar outra. A mensagem do retorno aparece uma vez e a URL da revisão volta a ficar limpa.
+
 Migrations necessárias:
 - `supabase/migrations/202606180001_routine_weekly_review_google_tasks.sql`
 - `supabase/migrations/202606180002_routine_ai_summaries.sql`

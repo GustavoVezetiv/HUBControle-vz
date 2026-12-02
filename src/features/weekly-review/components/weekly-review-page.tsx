@@ -98,9 +98,10 @@ export function WeeklyReviewPage() {
   }, [loadData]);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const googleError = params.get("google_error");
-    const googleStatus = params.get("google");
+    const url = new URL(window.location.href);
+    const googleError = url.searchParams.get("google_error");
+    const googleStatus = url.searchParams.get("google");
+    if (!googleError && !googleStatus) return;
 
     if (googleError) {
       setFeedback({ type: "error", message: googleError });
@@ -109,6 +110,9 @@ export function WeeklyReviewPage() {
     } else if (googleStatus === "missing_refresh_token") {
       setFeedback({ type: "error", message: "Google conectou sem refresh token. Reconecte autorizando acesso offline." });
     }
+    url.searchParams.delete("google_error");
+    url.searchParams.delete("google");
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
   }, []);
 
   useEffect(() => {
