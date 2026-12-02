@@ -6,49 +6,32 @@ import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
 
-const derivedPath = path.resolve("src/features/weekly-review/derived.ts");
-let derivedSource = fs.readFileSync(derivedPath, "utf8");
-derivedSource = derivedSource.replace(/import type [^;]+;\r?\n/g, "").replace(/export /g, "");
-derivedSource += "\nmodule.exports = { buildWeeklyDerivedData, isInflatedInitialEvent, isInheritedPriorityEvent, isRealPriorityEvent };";
+// Load the real TypeScript modules, including aliases, while isolating Gemini and the database.
+let fetchFixture = () => { throw new Error("Unexpected network in weekly review test"); };
+const env = { GEMINI_API_KEY: "fixture-only" };
+const moduleCache = new Map();
+function loadModule(name) {
+  if (moduleCache.has(name)) return moduleCache.get(name);
+  const filename = path.resolve("src", `${name}.ts`);
+  const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const loaded = { exports: {} };
+  const localRequire = (specifier) => {
+    if (specifier.startsWith("@/")) return loadModule(specifier.slice(2));
+    if (specifier.startsWith(".")) return loadModule(path.posix.join(path.posix.dirname(name), specifier));
+    throw new Error(`Unexpected weekly review test dependency: ${specifier}`);
+  };
+  vm.runInNewContext(`(function(require,module,exports){${code}\n})`, {
+    URL, AbortSignal, console, process: { env }, fetch: (...args) => fetchFixture(...args),
+  }, { filename })(localRequire, loaded, loaded.exports);
+  moduleCache.set(name, loaded.exports);
+  return loaded.exports;
+}
 
-const derivedCompiled = ts.transpileModule(derivedSource, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-const derivedSandbox = {
-  console,
-  module: { exports: {} },
-  exports: {},
-};
-
-vm.runInNewContext(derivedCompiled, derivedSandbox, { filename: derivedPath });
-
-const {
-  buildWeeklyDerivedData,
-} = derivedSandbox.module.exports;
-
-const aiPath = path.resolve("src/features/weekly-review/ai-analysis.ts");
-let aiSource = fs.readFileSync(aiPath, "utf8");
-aiSource = aiSource
-  .replace(/import [^;]+;\r?\n/g, "")
-  .replace(/export /g, "");
-aiSource += "\nmodule.exports = { buildWeeklyAiInputSummary };";
-
-const aiCompiled = ts.transpileModule(aiSource, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-const aiSandbox = {
-  console,
-  process: { env: {} },
-  module: { exports: {} },
-  exports: {},
-  buildWeeklyDerivedData,
-};
-
-vm.runInNewContext(aiCompiled, aiSandbox, { filename: aiPath });
-
-const { buildWeeklyAiInputSummary } = aiSandbox.module.exports;
+const { buildWeeklyDerivedData } = loadModule("features/weekly-review/derived");
+const { buildWeeklyAiInputSummary, requestGeminiWeeklyAnalysis, generateWeeklyAiAnalysis } = loadModule("features/weekly-review/ai-analysis");
+const { recommendationContext, resolveRecommendations, readWeeklyRecommendations } = loadModule("features/weekly-review/recommendations");
 
 const weekStart = "2026-06-15";
 const weekEnd = "2026-06-21";
@@ -171,7 +154,7 @@ assert.equal(derived.realEventsThisWeek.some((item) => item.id === "event-priori
 assert.equal(derived.realEventsThisWeek.some((item) => item.id === "event-created-inherited"), false, "inherited created should stay out of real events");
 assert.equal(derived.priorityQueueTasks.length, 2, "current priority queue state should remain available as context");
 
-const aiInput = buildWeeklyAiInputSummary({ tasks, events, taskLists, categories }, weekStart, weekEnd);
+const aiInput = buildWeeklyAiInputSummary({ tasks, events, taskLists, categories, syncRuns: [], priorSummaries: [], profile: null, connection: null }, weekStart, weekEnd);
 
 assert.equal(aiInput.movimento_semana.priorizadas_reais, 1, "AI payload should use real priority count only");
 assert.equal(aiInput.movimento_semana.criadas_apos_baseline, 1, "AI payload should keep only created-after-baseline");
@@ -182,7 +165,101 @@ assert.equal(
   "AI payload should not send inherited priority noise",
 );
 
-console.log("Weekly review baseline validation passed.");
+const asOf = "2026-12-02";
+const fixture = (id, fields) => ({
+  ...task({ id, google_task_id: "google-" + id, google_task_list_id: "list-work" }), ...fields,
+});
+const examples = [
+  fixture("overdue", { title: "Enviar orçamento", due_date: "2026-12-01", notes: "Usar a planilha revisada.", raw_json: { webViewLink: "https://tasks.google.com/task/budget" } }),
+  fixture("soon", { title: "Revisar material", due_date: "2026-12-03", notes: "Comparar o anexo com a versão aprovada." }),
+  fixture("undated", { title: "Listar referências", notes: "Começar pelas duas publicações já salvas.", parent_google_task_id: "google-blocked" }),
+  fixture("blocked", { title: "Enviar contrato", notes: "Aguardando aprovação do jurídico.", due_date: "2026-11-28" }),
+  fixture("done", { title: "Reunir documentos", status: "completed", completed_at: "2026-12-01T12:00:00Z" }),
+];
+const context = recommendationContext(examples, new Map([["list-work", "Trabalho"]]), asOf);
+assert.deepEqual(Array.from(context.candidates, c => c.task.id), ["overdue", "soon", "undated"]);
+assert.deepEqual(Array.from(context.candidates, c => c.evidence.daysToDue), [-1, 1, null]);
+assert.equal(context.candidates[2].evidence.parentTitle, "Enviar contrato");
+assert.match(context.blocked[0].dependency, /jurídico/);
+const exampleInput = buildWeeklyAiInputSummary({ tasks: examples, events: [], taskLists, categories, syncRuns: [], priorSummaries: [], profile: null, connection: null }, "2026-11-30", "2026-12-06");
+const responseBody = {
+  items: context.candidates.map(({ evidence }) => ({ ref: evidence.ref, reason: "Revisar o compromisso registrado.", firstStep: evidence.notes, missingInfo: null })),
+  uncertainties: [],
+};
+let requests = 0;
+let lastUrl, lastOptions;
+fetchFixture = async (url, options) => {
+  requests++;
+  lastUrl = url;
+  lastOptions = options;
+  return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(responseBody) }] } }] });
+};
+const generated = await requestGeminiWeeklyAnalysis(exampleInput, context, asOf);
+assert.equal(generated.error, null);
+assert.equal(requests, 1);
+assert.ok(!lastUrl.includes(env.GEMINI_API_KEY), "the API key must not be in URLs");
+assert.equal(lastOptions.headers["x-goog-api-key"], env.GEMINI_API_KEY);
+const body = JSON.parse(lastOptions.body);
+assert.equal(body.generationConfig.responseMimeType, "application/json");
+assert.equal(body.generationConfig.thinkingConfig, undefined, "Gemini 3.x does not receive the legacy thinking budget");
+const evidence = JSON.parse(body.contents[0].parts[0].text);
+assert.equal(evidence.historico_concluidas[0].titulo, "Reunir documentos");
+assert.equal(evidence.candidatas[0].notes, "Usar a planilha revisada.");
+assert.equal(evidence.candidatas.some(item => ["Reunir documentos", "Enviar contrato"].includes(item.title)), false);
+assert.equal(generated.data.items[0].href, "https://tasks.google.com/task/budget");
+assert.equal(generated.data.items[1].href, "?task=soon");
+assert.match(generated.data.items[2].missingInfo, /Prazo/);
+assert.match(generated.data.uncertainties.join(" "), /jurídico/);
+assert.deepEqual(readWeeklyRecommendations({ recommendations: generated.data }), generated.data);
+assert.equal(readWeeklyRecommendations({ summary_text: "revisão antiga" }), null);
+const tampered = structuredClone(generated.data);
+tampered.items[0].href = "https://tasks.google.com.attacker.test/task/budget";
+assert.equal(readWeeklyRecommendations({ recommendations: tampered }).items[0].href, "?task=overdue");
+for (const refs of [["T1", "T1", "T3"], ["T1", "T2", "inventada"], ["T1"]]) {
+  assert.equal(resolveRecommendations(JSON.stringify({ items: refs.map(ref => ({ ...responseBody.items[0], ref })), uncertainties: [] }), context, asOf), null);
+}
+const unlocked = fixture("released", { title: "Protocolar dossiê", notes: 'Depende de "Reunir documentos".' });
+assert.equal(recommendationContext([...examples, unlocked], new Map(), asOf).candidates.some(c => c.task.id === unlocked.id), true);
+
+// Exercise the full service against an owner-scoped, read-only fixture. Only the review itself can be saved.
+let storedSummary = null;
+let saves = 0;
+const simulatedClient = {
+  from(table) {
+    const records = { routine_tasks: examples, routine_task_lists: taskLists, routine_categories: categories };
+    const rows = records[table] ?? [];
+    const query = {
+      select: () => query, eq: () => query, lt: () => query, gte: () => query, lte: () => query, order: () => query, limit: () => query,
+      range: async () => ({ data: rows, count: rows.length, error: null }),
+      maybeSingle: async () => ({ data: table === "routine_ai_summaries" ? storedSummary : null, error: null }),
+      then: (resolve) => resolve({ data: rows, error: null }),
+      upsert(value) {
+        assert.equal(table, "routine_ai_summaries");
+        storedSummary = value;
+        saves++;
+        return query;
+      },
+      single: async () => ({ data: storedSummary, error: null }),
+    };
+    return query;
+  },
+};
+const generate = (automatic) => generateWeeklyAiAnalysis(simulatedClient, "user-1", "2026-11-30", "2026-12-06", automatic);
+assert.equal((await generate(true)).error, null);
+assert.equal((await generate(true)).error, null);
+assert.equal(requests, 2, "second automatic opening must use the stored analysis");
+assert.equal(saves, 1);
+const saved = JSON.stringify(storedSummary);
+fetchFixture = async () => Response.json({ error: { message: "sensitive fixture text", details: [{ reason: "API_KEY_INVALID" }] } }, { status: 400 });
+const revoked = await generate(false);
+assert.match(revoked.error.message, /recusou a chave/);
+assert.ok(!JSON.stringify(revoked).includes("sensitive fixture text"));
+delete env.GEMINI_API_KEY;
+assert.match((await generate(false)).error.message, /GEMINI_API_KEY/);
+assert.equal(JSON.stringify(storedSummary), saved, "failure must preserve the last successful review");
+assert.equal(saves, 1);
+
+console.log("Weekly review baseline, task priorities, provider errors and cache validation passed.");
 
 function task(overrides) {
   return {

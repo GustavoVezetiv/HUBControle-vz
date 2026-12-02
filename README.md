@@ -1293,10 +1293,9 @@ Configuração OAuth:
   - `GOOGLE_TASKS_CLIENT_ID`
   - `GOOGLE_TASKS_CLIENT_SECRET`
   - `GOOGLE_TASKS_TOKEN_ENCRYPTION_KEY`
-  - `GEMINI_API_KEY` para gerar a análise textual da semana
-  - `GEMINI_WEEKLY_REVIEW_MODEL` para escolher o modelo da análise semanal, padrão `gemini-2.5-flash`
+  - `GEMINI_API_KEY` como segredo do servidor usado para gerar a análise
+  - `GEMINI_WEEKLY_REVIEW_MODEL` para escolher o modelo da análise semanal, padrão `gemini-3.5-flash-lite`
   - `GEMINI_WEEKLY_REVIEW_MAX_OUTPUT_TOKENS` para controlar o limite de saída da análise, padrão `3000`
-  - `GEMINI_WEEKLY_REVIEW_THINKING_BUDGET` para controlar thinking no Gemini 2.5 Flash, padrão `0`
   - `CRON_SECRET` para proteger a sincronização automática
   - `SUPABASE_SERVICE_ROLE_KEY` somente no servidor, usado pelo cron para processar usuários conectados
 
@@ -1317,29 +1316,16 @@ Como testar sincronização manual:
 6. Clique em `Sincronizar agora`.
 7. Confira listas, tarefas abertas/concluídas, eventos da semana, contagens por lista/categoria e visão mensal.
 8. Selecione a semana desejada.
-9. Clique em `Gerar análise da semana`.
-10. Confira status, data da última análise e texto salvo.
+9. Na semana atual, confira **O que fazer agora** no topo da página. Use o botão de geração para tentar novamente ou atualizar explicitamente a análise.
+10. Abra o título de uma recomendação para ver a tarefa no Google Tasks. Para tarefas antigas sem link, o Hub abre o detalhe local.
 
-A análise com Gemini:
+### Recomendações da Revisão semanal
 
-- roda somente após clique explícito do usuário
-- usa chamada server-side, sem expor `GEMINI_API_KEY` no frontend
-- envia apenas um JSON resumido com contagens, títulos, datas, listas, categorias e eventos relevantes
-- limita o payload padrão para até 12 tarefas concluídas, 12 tarefas abertas e 10 eventos relevantes
-- em caso de `MAX_TOKENS`, tenta novamente com 8 concluídas, 8 abertas e 5 eventos
-- ignora eventos `CREATED` em massa no payload da IA
-- envia JSON compacto com `JSON.stringify(inputSummary)` para reduzir tokens
-- envia `generationConfig.thinkingConfig.thinkingBudget`, padrão `0`
-- orienta o Gemini a responder em Markdown/texto estruturado, nunca em JSON ou bloco de código
-- se uma resposta antiga vier como JSON ou ```json, o Hub extrai `revisao_semanal` e renderiza como relatório visual
-- exibe a análise em seções visuais: Resumo da semana, Avanços, Focos da semana, Pontos negligenciados, Pendências e Próxima semana
-- não envia `raw_json`, tokens, IDs internos sensíveis ou dados desnecessários
-- não cria, edita, move ou conclui tarefas no Google Tasks
-- salva o resultado em `routine_ai_summaries` por semana
-- salva metadados de diagnóstico em `input_summary_json.metadata.gemini`: `finishReason`, `usageMetadata` resumido, contagem de tokens, `safetyRatings`, `promptFeedback`, modelo e limite de saída
-- se `finishReason=MAX_TOKENS`, mostra erro indicando que o Hub reduziu os dados e tentou novamente
-- se houver bloqueio de segurança, mostra erro para revisar os dados enviados
-- considera a análise válida com mais de 700 caracteres e pelo menos 4 seções esperadas
+O servidor consulta as tarefas do usuário com paginação e seleciona até 80 candidatas por prazo e lista. Envia ao Gemini referências temporárias, títulos, datas, notas de até 1.400 caracteres e contexto da semana e das preferências da pessoa. Cada recomendação apresenta uma tarefa executável, o motivo, um primeiro passo e, quando aplicável, uma informação que falta. O servidor confere as referências e monta os títulos e links a partir dos dados sincronizados. Quando a seleção é limitada, a interface informa quantas candidatas ficaram de fora.
+
+Um bloqueio explícito nas notas pode retirar a tarefa das recomendações. A relação entre tarefa e subtarefa indica hierarquia. Tarefas concluídas entram no histórico. O resultado fica em `routine_ai_summaries` por usuário e semana. A abertura da semana atual reaproveita a análise do dia e da última sincronização. Em caso de falha do provedor, a última análise válida continua disponível e o botão permite tentar novamente. Relatórios anteriores em texto continuam legíveis.
+
+A chave e a chamada ao Gemini ficam no servidor. Para substituir a credencial, crie uma chave no projeto de nível gratuito do Google AI Studio. Na Vercel, abra o projeto **financeiro-vz → Settings → Environment Variables → GEMINI_API_KEY → Edit**, salve como **Secret** e publique um novo deployment para ativá-la. O modelo de texto usado na revisão tem entrada e saída gratuitas no Free Tier. [Chaves no Google AI Studio](https://aistudio.google.com/api-keys) · [Preços e cota do modelo](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 
 Sincronização automática:
 
@@ -1394,7 +1380,7 @@ Regra de baseline da primeira sincronização:
 - `Geral/Hoje` é tratado como fila de prioridade, não como categoria principal
 - a tela de Revisão semanal esconde eventos técnicos e IDs do Google em "Dados técnicos"
 - cards, mês, relatórios salvos e payload da IA usam apenas eventos reais; eventos `CREATED` e `PRIORITIZED` herdados da primeira sincronização ficam só como contexto técnico
-- respostas curtas ou truncadas do Gemini são salvas como erro e precisam ser geradas novamente
+- respostas truncadas ou com referências inválidas permitem nova tentativa e preservam a última análise válida
 
 Validação local do baseline inflado:
 

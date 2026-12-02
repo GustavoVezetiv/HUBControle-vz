@@ -1,18 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowUpRight } from "lucide-react";
 
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatCard } from "@/components/ui/stat-card";
 import { loadSystemPreferences } from "@/features/settings/system-preferences";
-import { ActionButton, CrudFeedback, FieldShell, inputClassName, TextBadge } from "@/features/shared/crud-ui";
+import { ActionButton, CrudFeedback, FieldShell, inputClassName, Modal, TextBadge } from "@/features/shared/crud-ui";
 import { formatDate } from "@/features/shared/format";
 import type { FeedbackState } from "@/features/shared/types";
 import { buildWeeklyDerivedData, resolveRoutineTaskContext } from "@/features/weekly-review/derived";
 import { loadWeeklyReviewData, updateTaskConfirmedCategory } from "@/features/weekly-review/queries";
+import { readWeeklyRecommendations } from "@/features/weekly-review/recommendations";
 import type { WeeklyReviewData, WeeklyReviewSummary } from "@/features/weekly-review/types";
 import type { RoutineAiSummary, RoutineCategory, RoutineTask, RoutineTaskEvent, RoutineTaskList } from "@/lib/supabase/types";
 import { createClient } from "@/lib/supabase/client";
@@ -42,7 +44,10 @@ const reviewTabs: Array<{ id: ReviewTab; label: string }> = [
 
 export function WeeklyReviewPage() {
   const searchParams = useSearchParams();
+  const router = useRouter();
   const actionHandledRef = useRef<string | null>(null);
+  const autoAttemptRef = useRef<string | null>(null);
+  const analysisInFlightRef = useRef(false);
   const defaultTabAppliedForUserRef = useRef<string | null>(null);
   const [data, setData] = useState<WeeklyReviewData | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
@@ -122,6 +127,9 @@ export function WeeklyReviewPage() {
     () => data?.aiSummaries.find((item) => item.week_start === selectedWeekStart) ?? null,
     [data?.aiSummaries, selectedWeekStart],
   );
+  const recommendations = useMemo(() => readWeeklyRecommendations(aiSummary?.input_summary_json), [aiSummary]);
+  const taskId = searchParams.get("task");
+  const selectedTask = taskId ? data?.tasks.find((task) => task.id === taskId) : null;
   const latestSyncRun = data?.syncRuns[0] ?? null;
   const monthlyWeeks = useMemo(() => buildMonthlyWeeks(data, monthFilter), [data, monthFilter]);
 
@@ -170,7 +178,9 @@ export function WeeklyReviewPage() {
     }
   }
 
-  const handleGenerateAnalysis = useCallback(async () => {
+  const handleGenerateAnalysis = useCallback(async (automatic = false) => {
+    if (analysisInFlightRef.current) return;
+    analysisInFlightRef.current = true;
     setAnalyzing(true);
     setFeedback(null);
 
@@ -178,30 +188,35 @@ export function WeeklyReviewPage() {
       const response = await fetch("/api/routine/weekly-review/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ weekStart: selectedWeekStart, weekEnd: selectedWeekEnd }),
+        body: JSON.stringify({ weekStart: selectedWeekStart, weekEnd: selectedWeekEnd, automatic }),
       });
       const payload = await response.json().catch(() => null);
 
-      if (!response.ok || payload?.error) {
-        if (payload?.technical) console.error("Erro técnico ao gerar análise Gemini:", payload.technical);
+      if (!response.ok || payload?.error || !payload?.summary) {
+        rememberFailedWeek(userId, selectedWeekStart);
         setFeedback({ type: "error", message: payload?.error ?? "Não foi possível gerar a análise da semana." });
-        await loadData();
         return;
       }
 
-      setFeedback({ type: "success", message: "Análise da semana gerada e salva." });
-      await loadData();
-    } catch (error) {
-      console.error("Erro técnico ao gerar análise da semana:", error);
-      setFeedback({ type: "error", message: "Não foi possível gerar a análise da semana." });
+      const saved: RoutineAiSummary = payload.summary;
+      rememberFailedWeek(userId, null);
+      setData((previous) => previous ? {
+        ...previous,
+        aiSummaries: [saved, ...previous.aiSummaries.filter((item) => item.week_start !== saved.week_start || item.provider !== saved.provider)],
+      } : previous);
+      if (!automatic) setFeedback({ type: "success", message: "Análise da semana atualizada." });
+    } catch {
+      rememberFailedWeek(userId, selectedWeekStart);
+      setFeedback({ type: "error", message: "A conexão falhou ao gerar a análise. Tente novamente." });
     } finally {
+      analysisInFlightRef.current = false;
       setAnalyzing(false);
     }
-  }, [loadData, selectedWeekEnd, selectedWeekStart]);
+  }, [selectedWeekEnd, selectedWeekStart, userId]);
 
   useEffect(() => {
     const requestedAction = searchParams.get("action");
-    if (!requestedAction || actionHandledRef.current === requestedAction) return;
+    if (!requestedAction || loading || !userId || actionHandledRef.current === requestedAction) return;
     if (requestedAction === "sync" && !syncing && data?.connection?.status === "connected") {
       actionHandledRef.current = requestedAction;
       void handleSync();
@@ -211,7 +226,36 @@ export function WeeklyReviewPage() {
       actionHandledRef.current = requestedAction;
       void handleGenerateAnalysis();
     }
-  }, [analyzing, data?.connection?.status, handleGenerateAnalysis, handleSync, searchParams, syncing]);
+  }, [analyzing, data?.connection?.status, handleGenerateAnalysis, handleSync, loading, searchParams, syncing, userId]);
+
+  useEffect(() => {
+    if (loading || !userId || !data?.connection || !data.tasks.length || searchParams.get("action") || taskId) return;
+    if (selectedWeekStart !== toDateInputValue(startOfWeek(new Date())) || analysisInFlightRef.current) return;
+    const day = toDateInputValue(new Date());
+    const syncedAt = data.connection.last_successful_sync_at ?? data.connection.last_sync_at ?? latestSyncRun?.finished_at ?? latestSyncRun?.started_at ?? "";
+    const storedSync = readAiSyncBase(aiSummary).syncAt ?? "";
+    if (recommendations?.asOf === day && storedSync === syncedAt) return;
+
+    const version = [userId, selectedWeekStart, day, syncedAt].join("/");
+    if (autoAttemptRef.current === version) return;
+    try {
+      if (localStorage.getItem(`weekly-review:failed:${userId}`) === selectedWeekStart) {
+        setFeedback((previous) => previous ?? { type: "error", message: "A tentativa anterior de gerar esta análise falhou. Tente novamente pelo botão da análise." });
+        return;
+      }
+    } catch {
+      // A análise continua disponível quando o navegador bloqueia armazenamento local.
+    }
+    autoAttemptRef.current = version;
+    void handleGenerateAnalysis(true);
+  }, [aiSummary, data, handleGenerateAnalysis, latestSyncRun, loading, recommendations, searchParams, selectedWeekStart, taskId, userId]);
+
+  function closeTask() {
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("task");
+    const query = params.toString();
+    router.replace(query ? `/dashboard/weekly-review?${query}` : "/dashboard/weekly-review", { scroll: false });
+  }
 
   return (
     <div className="space-y-6">
@@ -248,6 +292,17 @@ export function WeeklyReviewPage() {
         </SectionCard>
       ) : (
         <>
+          <WeeklyAiAnalysisSection
+            key={`${selectedWeekStart}/${aiSummary?.updated_at ?? ""}`}
+            aiSummary={aiSummary}
+            recommendations={recommendations}
+            tasks={data.tasks}
+            selectedWeekStart={selectedWeekStart}
+            hasEnoughData={summary.completedThisWeek.length + summary.openTasks.length + summary.eventsThisWeek.length > 0}
+            analyzing={analyzing}
+            onGenerate={() => void handleGenerateAnalysis()}
+          />
+
           <SummarySection
             summary={summary}
             selectedWeekStart={selectedWeekStart}
@@ -255,14 +310,18 @@ export function WeeklyReviewPage() {
             onWeekChange={setSelectedWeekStart}
           />
 
-          <WeeklyAiAnalysisSection
-            aiSummary={aiSummary}
-            hasEnoughData={summary.completedThisWeek.length + summary.openTasks.length + summary.eventsThisWeek.length > 0}
-            hasInflatedInitialEvents={summary.hasInflatedInitialEvents}
-            analyzing={analyzing}
-            onGenerate={() => void handleGenerateAnalysis()}
-            syncRun={latestSyncRun}
-          />
+          {taskId ? (
+            <Modal title={selectedTask?.title ?? "Detalhe da tarefa"} onClose={closeTask} closeButtonStyle="icon">
+              {selectedTask ? (
+                <dl className="grid gap-4 text-sm">
+                  <div><dt className="font-semibold">Lista</dt><dd>{listByGoogleId.get(selectedTask.google_task_list_id)?.title ?? "Lista do Google Tasks"}</dd></div>
+                  <div><dt className="font-semibold">Prazo</dt><dd>{selectedTask.due_date ? formatDate(selectedTask.due_date) : "Sem prazo registrado"}</dd></div>
+                  <div><dt className="font-semibold">Situação</dt><dd>{selectedTask.status === "completed" || selectedTask.completed_at ? "Concluída" : "Em aberto"}</dd></div>
+                  {selectedTask.notes ? <div><dt className="font-semibold">Notas</dt><dd className="whitespace-pre-wrap break-words">{selectedTask.notes}</dd></div> : null}
+                </dl>
+              ) : <p className="text-sm">Esta tarefa não está disponível na sincronização atual.</p>}
+            </Modal>
+          ) : null}
 
           <div className="hub-card flex flex-wrap gap-2 rounded-xl border border-ink-950/10 p-2 shadow-sm dark:border-white/10">
             {reviewTabs.map((tab) => (
@@ -350,6 +409,17 @@ export function WeeklyReviewPage() {
       )}
     </div>
   );
+}
+
+function rememberFailedWeek(userId: string | null, weekStart: string | null) {
+  if (!userId) return;
+  try {
+    const key = `weekly-review:failed:${userId}`;
+    if (weekStart) localStorage.setItem(key, weekStart);
+    else localStorage.removeItem(key);
+  } catch {
+    // Bloquear armazenamento no navegador não impede a geração manual.
+  }
 }
 
 function WeeklySummaryDetailSection({
@@ -542,116 +612,133 @@ function SummarySection({
 
 function WeeklyAiAnalysisSection({
   aiSummary,
+  recommendations,
+  tasks,
+  selectedWeekStart,
   hasEnoughData,
-  hasInflatedInitialEvents,
   analyzing,
   onGenerate,
-  syncRun,
 }: {
   aiSummary: RoutineAiSummary | null;
+  recommendations: ReturnType<typeof readWeeklyRecommendations>;
+  tasks: RoutineTask[];
+  selectedWeekStart: string;
   hasEnoughData: boolean;
-  hasInflatedInitialEvents: boolean;
   analyzing: boolean;
   onGenerate: () => void;
-  syncRun: WeeklyReviewData["syncRuns"][number] | null;
 }) {
-  const status = aiSummary?.summary_text ? "Pronta" : aiSummary?.error_message ? "Erro" : "Não gerada";
-  const analysisBase = readAiSyncBase(aiSummary);
-  const suggestions = readAiSuggestionSections(aiSummary?.summary_text ?? "");
   const [accepted, setAccepted] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [usefulness, setUsefulness] = useState<"useful" | "not_useful" | null>(null);
   const [actionFeedback, setActionFeedback] = useState<FeedbackState>(null);
+  const { syncAt } = readAiSyncBase(aiSummary);
+  const currentWeek = selectedWeekStart === toDateInputValue(startOfWeek(new Date()));
 
   async function handleCopy() {
     if (!aiSummary?.summary_text) return;
     try {
       await navigator.clipboard.writeText(aiSummary.summary_text);
       setActionFeedback({ type: "success", message: "Análise copiada." });
-    } catch (error) {
-      console.error("Erro técnico ao copiar análise da IA:", error);
+    } catch {
       setActionFeedback({ type: "error", message: "Não foi possível copiar a análise." });
     }
   }
 
   return (
-    <SectionCard title="Análise da IA" description="Resumo interpretativo gerado com Gemini somente quando você solicita.">
-      <div className="mb-4 flex justify-end">
-        <ActionButton type="button" onClick={onGenerate} disabled={analyzing}>
-          {analyzing ? "Gerando..." : aiSummary ? "Gerar novamente" : "Gerar análise da semana"}
+    <SectionCard title={currentWeek ? "O que fazer agora" : "Prioridades da semana de " + formatDate(selectedWeekStart)}>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-ink-600 dark:text-slate-300" aria-live="polite">
+          {analyzing ? "O Gemini está analisando prazos, notas e dependências…" : aiSummary?.summary_text ? (
+            <>Análise do Gemini de {formatDateTime(aiSummary.updated_at)}{syncAt ? " · Tasks sincronizado em " + formatDateTime(syncAt) : ""}</>
+          ) : hasEnoughData ? "Até três tarefas para começar, com base na última sincronização." : "Sincronize suas tarefas para obter recomendações."}
+        </p>
+        <ActionButton type="button" variant={aiSummary?.summary_text ? "secondary" : "primary"} onClick={onGenerate} disabled={analyzing || !hasEnoughData}>
+          {analyzing ? "Analisando…" : aiSummary?.summary_text ? "Atualizar análise" : "Gerar análise"}
         </ActionButton>
       </div>
-      <CrudFeedback feedback={actionFeedback} />
-      <div className="mb-4 grid gap-4 md:grid-cols-3">
-        <StatCard label="Status da análise" value={status} helper="A IA não executa em sincronizações." tone={aiSummary?.summary_text ? "success" : aiSummary?.error_message ? "danger" : "neutral"} />
-        <StatCard label="Última análise" value={aiSummary?.updated_at ? formatDate(aiSummary.updated_at.slice(0, 10)) : "-"} helper={aiSummary?.model ?? "Modelo configurado no servidor."} tone="info" />
-        <StatCard
-          label="Dados suficientes"
-          value={hasEnoughData ? "Sim" : "Poucos"}
-          helper={hasEnoughData ? "Dados sincronizados disponíveis para análise." : "Poucos dados sincronizados. A análise pode ficar limitada."}
-          tone={hasEnoughData ? "success" : "warning"}
-        />
-      </div>
 
-      <div className="mb-4 rounded-lg border border-ink-950/10 bg-slate-50 p-4 text-sm text-ink-700 dark:border-white/10 dark:bg-slate-950/50 dark:text-slate-200">
-        <p className="font-semibold text-ink-950 dark:text-slate-100">
-          Base da análise: {analysisBase?.syncText ?? "Sem sincronização identificada."}
-        </p>
-        <p className="mt-1 text-xs text-ink-600 dark:text-slate-300">
-          {analysisBase?.origin ?? (syncRun ? "Usando a sincronização mais recente registrada no Hub." : "Gere uma sincronização antes de pedir análise.")}
-        </p>
-      </div>
-
-      {!hasEnoughData ? (
-        <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-100">
-          Não há muitos dados sincronizados para essa semana. Você ainda pode gerar a análise, mas ela ficará limitada ao que existe no Hub.
-        </div>
-      ) : null}
-
-      {hasInflatedInitialEvents ? (
-        <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-100">
-          A fila Geral/Hoje ainda contém muitos itens herdados da primeira sincronização. Use a análise como referência inicial.
-        </div>
-      ) : null}
-
-      {aiSummary?.summary_text ? (
-        <div className="mb-4 flex flex-wrap gap-2">
-          {accepted ? <TextBadge tone="success">Aceita</TextBadge> : null}
-          {usefulness === "useful" ? <TextBadge tone="success">Marcada como útil</TextBadge> : null}
-          {usefulness === "not_useful" ? <TextBadge tone="warning">Marcada como pouco útil</TextBadge> : null}
-        </div>
-      ) : null}
-
-      {aiSummary?.summary_text ? hidden ? (
-        <p className="text-sm text-ink-600 dark:text-slate-300">Análise ignorada nesta visualização.</p>
-      ) : (
-        <AiSummaryReport text={aiSummary.summary_text} suggestions={suggestions} />
+      {hidden ? (
+        <button type="button" className="text-sm font-semibold underline underline-offset-4" onClick={() => setHidden(false)}>Mostrar análise</button>
+      ) : recommendations ? (
+        <RecommendedTasks recommendations={recommendations} tasks={tasks} />
+      ) : aiSummary?.summary_text ? (
+        <details className="rounded-lg border border-ink-950/10 p-3 dark:border-white/10">
+          <summary className="cursor-pointer text-sm font-semibold">Ver análise anterior</summary>
+          <div className="mt-3"><AiSummaryReport text={aiSummary.summary_text} suggestions={readAiSuggestionSections(aiSummary.summary_text)} /></div>
+        </details>
       ) : aiSummary?.error_message ? (
         <EmptyState title="A última análise falhou" description={formatAiError(aiSummary.error_message)} />
-      ) : (
-        <EmptyState title="Análise ainda não gerada" description="Clique em Gerar análise da semana para enviar o resumo estruturado ao Gemini." />
-      )}
+      ) : null}
 
       {aiSummary?.summary_text && !hidden ? (
-        <div className="mt-4 flex flex-wrap gap-2">
-          <ActionButton type="button" variant="secondary" onClick={() => setAccepted(true)}>
-            Aceitar
-          </ActionButton>
-          <ActionButton type="button" variant="secondary" onClick={() => setHidden(true)}>
-            Ignorar
-          </ActionButton>
-          <ActionButton type="button" variant="secondary" onClick={() => void handleCopy()}>
-            Copiar
-          </ActionButton>
-          <ActionButton type="button" variant="secondary" onClick={() => setUsefulness("useful")}>
-            Útil
-          </ActionButton>
-          <ActionButton type="button" variant="secondary" onClick={() => setUsefulness("not_useful")}>
-            Não útil
-          </ActionButton>
-        </div>
+        <details className="mt-4 text-sm text-ink-600 dark:text-slate-300">
+          <summary className="w-fit cursor-pointer font-medium">Opções da análise</summary>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <ActionButton type="button" variant="secondary" onClick={() => void handleCopy()}>Copiar</ActionButton>
+            <ActionButton type="button" variant="secondary" onClick={() => setAccepted(true)} disabled={accepted}>{accepted ? "Aceita" : "Aceitar"}</ActionButton>
+            <ActionButton type="button" variant="secondary" onClick={() => setHidden(true)}>Ignorar</ActionButton>
+            <ActionButton type="button" variant="secondary" aria-pressed={usefulness === "useful"} onClick={() => setUsefulness("useful")}>Útil</ActionButton>
+            <ActionButton type="button" variant="secondary" aria-pressed={usefulness === "not_useful"} onClick={() => setUsefulness("not_useful")}>Pouco útil</ActionButton>
+            {usefulness ? <TextBadge tone={usefulness === "useful" ? "success" : "warning"}>{usefulness === "useful" ? "Marcada como útil" : "Marcada como pouco útil"}</TextBadge> : null}
+          </div>
+          <CrudFeedback feedback={actionFeedback} />
+        </details>
       ) : null}
     </SectionCard>
+  );
+}
+
+function RecommendedTasks({ recommendations, tasks }: {
+  recommendations: NonNullable<ReturnType<typeof readWeeklyRecommendations>>;
+  tasks: RoutineTask[];
+}) {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const items = recommendations.items.filter((item) => {
+    const task = byId.get(item.taskId);
+    if (!task || task.is_hidden || task.completed_at || task.status === "completed") return false;
+    if (isRecord(task.raw_json) && task.raw_json.deleted === true) return false;
+    return !task.updated_at_google || !item.updatedAt || Date.parse(task.updated_at_google) === Date.parse(item.updatedAt);
+  });
+  return (
+    <div className="space-y-4">
+      {items.length ? (
+        <ol className="grid gap-3 lg:grid-cols-3">
+          {items.map((item, index) => (
+            <li key={item.taskId} className="flex min-w-0 flex-col gap-3 rounded-lg border border-ink-950/10 bg-white/60 p-4 dark:border-white/10 dark:bg-slate-950/30">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-ink-600 dark:text-slate-300">Prioridade {index + 1}</span>
+                <TextBadge tone={item.dueDate && item.dueDate < recommendations.asOf ? "danger" : "neutral"}>
+                  {item.dueDate ? (item.dueDate < recommendations.asOf ? "Vencida em " : "Prazo em ") + formatDate(item.dueDate) : "Sem prazo"}
+                </TextBadge>
+              </div>
+              <h3 className="break-words text-lg font-semibold leading-snug text-ink-950 dark:text-slate-100">
+                <a href={item.href} target={item.href.startsWith("https://") ? "_blank" : undefined} rel={item.href.startsWith("https://") ? "noopener noreferrer" : undefined}
+                  className="rounded-sm underline decoration-mint-500 underline-offset-4 hover:text-mint-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-mint-500 dark:hover:text-mint-300">
+                  {item.title}<ArrowUpRight aria-hidden="true" className="ml-1 inline-block h-4 w-4 align-baseline" />
+                </a>
+              </h3>
+              <dl className="space-y-3 text-sm leading-6 text-ink-700 dark:text-slate-200">
+                <div><dt className="font-semibold">Por que agora</dt><dd>{item.reason}</dd></div>
+                <div><dt className="font-semibold">Primeiro passo</dt><dd>{item.firstStep}</dd></div>
+                {item.missingInfo ? <div><dt className="font-semibold text-amber-800 dark:text-amber-300">Falta confirmar</dt><dd>{item.missingInfo}</dd></div> : null}
+              </dl>
+            </li>
+          ))}
+        </ol>
+      ) : <p className="text-sm text-ink-700 dark:text-slate-200">Nenhuma tarefa pronta para começar aparece nesta análise.</p>}
+
+      {items.length < recommendations.items.length ? (
+        <p className="text-sm text-amber-800 dark:text-amber-200">Uma tarefa mudou desde a análise. Atualize as recomendações com os dados sincronizados.</p>
+      ) : null}
+      {recommendations.uncertainties.length ? (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-50 p-4 text-sm text-amber-950 dark:bg-amber-500/10 dark:text-amber-100">
+          <h3 className="font-semibold">O que falta esclarecer</h3>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {recommendations.uncertainties.map((item) => <li key={item}>{item}</li>)}
+          </ul>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1193,10 +1280,7 @@ function readAiSyncBase(aiSummary: RoutineAiSummary | null) {
   const record = isRecord(aiSummary?.input_summary_json) ? aiSummary?.input_summary_json : null;
   const syncBase = record && isRecord(record.sincronizacao_base) ? record.sincronizacao_base : null;
   const syncAt = syncBase && typeof syncBase.sincronizado_em === "string" ? syncBase.sincronizado_em : null;
-  const syncText = syncAt ? `Análise baseada na sincronização de ${formatDateTime(syncAt)}.` : null;
-  const origin = syncBase && typeof syncBase.origem === "string" ? syncBase.origem : null;
-
-  return { syncText, origin };
+  return { syncAt };
 }
 
 function readAiSuggestionSections(text: string) {
@@ -1382,13 +1466,16 @@ function normalizeAiText(value: string) {
 
 function formatAiError(message: string) {
   const lower = message.toLocaleLowerCase("pt-BR");
-  if (lower.includes("model") || lower.includes("modelo") || lower.includes("not found") || lower.includes("not supported")) {
-    return "Modelo Gemini indisponível. Verifique GEMINI_WEEKLY_REVIEW_MODEL nas variáveis de ambiente.";
+  if (/quota|cota|resource_exhausted|429/.test(lower)) {
+    return "A cota do Gemini foi atingida. Tente novamente após a renovação do limite.";
   }
-  if (lower.includes("api key") || lower.includes("gemini_api_key")) {
-    return "Chave do Gemini não configurada. Verifique GEMINI_API_KEY no ambiente do servidor.";
+  if (/api.?key|gemini_api_key|credential|chave/.test(lower)) {
+    return "Verifique o segredo GEMINI_API_KEY no ambiente de produção da Vercel em Settings → Environment Variables.";
   }
-  return message || "Não foi possível gerar a análise da semana.";
+  if (/model|modelo|not found|not supported/.test(lower)) {
+    return "O modelo Gemini está indisponível. Confira GEMINI_WEEKLY_REVIEW_MODEL nas configurações do servidor.";
+  }
+  return "O Gemini não concluiu a análise. Você pode tentar novamente.";
 }
 
 function extractPreviousListLabel(value: unknown, listByGoogleId: Map<string, RoutineTaskList>) {

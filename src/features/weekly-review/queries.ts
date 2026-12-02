@@ -1,5 +1,11 @@
 import type { AppSupabaseClient } from "@/features/shared/types";
+import { paginatedRows } from "@/features/shared/paginated-rows";
 import type { WeeklyReviewData } from "@/features/weekly-review/types";
+
+export function loadAllRoutineTasks(client: AppSupabaseClient, userId: string) {
+  return paginatedRows((from, to) => client.from("routine_tasks").select("*", { count: "exact" })
+    .eq("user_id", userId).order("updated_at_google", { ascending: false }).order("id").range(from, to));
+}
 
 export async function loadWeeklyReviewData(
   client: AppSupabaseClient,
@@ -17,13 +23,13 @@ export async function loadWeeklyReviewData(
   ] = await Promise.all([
     client
       .from("routine_google_connections")
-      .select("*")
+      .select("status,connected_at,last_sync_at,last_sync_attempt_at,last_successful_sync_at,last_sync_error,auto_sync_enabled")
       .eq("user_id", userId)
       .eq("provider", "google_tasks")
       .maybeSingle(),
     client.from("routine_categories").select("*").eq("user_id", userId).order("name", { ascending: true }),
     client.from("routine_task_lists").select("*").eq("user_id", userId).order("title", { ascending: true }),
-    client.from("routine_tasks").select("*").eq("user_id", userId).order("updated_at_google", { ascending: false }),
+    loadAllRoutineTasks(client, userId),
     client.from("routine_task_events").select("*").eq("user_id", userId).order("event_at", { ascending: false }).limit(500),
     client.from("routine_weekly_reports").select("*").eq("user_id", userId).order("week_start_date", { ascending: false }).limit(20),
     client.from("routine_ai_summaries").select("*").eq("user_id", userId).order("week_start", { ascending: false }).limit(20),

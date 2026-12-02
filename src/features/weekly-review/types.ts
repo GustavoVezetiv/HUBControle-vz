@@ -10,7 +10,7 @@ import type {
 } from "@/lib/supabase/types";
 
 export type WeeklyReviewData = {
-  connection: RoutineGoogleConnection | null;
+  connection: Pick<RoutineGoogleConnection, "status" | "connected_at" | "last_sync_at" | "last_sync_attempt_at" | "last_successful_sync_at" | "last_sync_error" | "auto_sync_enabled"> | null;
   categories: RoutineCategory[];
   taskLists: RoutineTaskList[];
   tasks: RoutineTask[];
