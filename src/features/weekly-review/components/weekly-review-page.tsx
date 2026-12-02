@@ -13,8 +13,8 @@ import { ActionButton, CrudFeedback, FieldShell, inputClassName, Modal, TextBadg
 import { formatDate } from "@/features/shared/format";
 import type { FeedbackState } from "@/features/shared/types";
 import { buildWeeklyDerivedData, resolveRoutineTaskContext } from "@/features/weekly-review/derived";
-import { loadWeeklyReviewData, updateTaskConfirmedCategory } from "@/features/weekly-review/queries";
-import { readWeeklyRecommendations } from "@/features/weekly-review/recommendations";
+import { loadWeeklyReviewData, tasksForLastFullSync, updateTaskConfirmedCategory } from "@/features/weekly-review/queries";
+import { isOpenRecommendationTask, readWeeklyRecommendations } from "@/features/weekly-review/recommendations";
 import type { WeeklyReviewData, WeeklyReviewSummary } from "@/features/weekly-review/types";
 import type { RoutineAiSummary, RoutineCategory, RoutineTask, RoutineTaskEvent, RoutineTaskList } from "@/lib/supabase/types";
 import { createClient } from "@/lib/supabase/client";
@@ -131,6 +131,8 @@ export function WeeklyReviewPage() {
   const taskId = searchParams.get("task");
   const selectedTask = taskId ? data?.tasks.find((task) => task.id === taskId) : null;
   const latestSyncRun = data?.syncRuns[0] ?? null;
+  const currentTasks = useMemo(() => data ? tasksForLastFullSync(data.tasks, data.lastFullSync) : [], [data]);
+  const noCurrentOpen = Boolean(data?.lastFullSync) && !currentTasks.some(isOpenRecommendationTask);
   const monthlyWeeks = useMemo(() => buildMonthlyWeeks(data, monthFilter), [data, monthFilter]);
 
   const handleSync = useCallback(async () => {
@@ -192,6 +194,12 @@ export function WeeklyReviewPage() {
       });
       const payload = await response.json().catch(() => null);
 
+      if (response.ok && typeof payload?.notice === "string" && !payload?.summary) {
+        rememberFailedWeek(userId, null);
+        setFeedback({ type: "success", message: payload.notice });
+        await loadData();
+        return;
+      }
       if (!response.ok || payload?.error || !payload?.summary) {
         rememberFailedWeek(userId, selectedWeekStart);
         setFeedback({ type: "error", message: payload?.error ?? "Não foi possível gerar a análise da semana." });
@@ -212,7 +220,7 @@ export function WeeklyReviewPage() {
       analysisInFlightRef.current = false;
       setAnalyzing(false);
     }
-  }, [selectedWeekEnd, selectedWeekStart, userId]);
+  }, [loadData, selectedWeekEnd, selectedWeekStart, userId]);
 
   useEffect(() => {
     const requestedAction = searchParams.get("action");
@@ -232,11 +240,12 @@ export function WeeklyReviewPage() {
     if (loading || !userId || !data?.connection || !data.tasks.length || searchParams.get("action") || taskId) return;
     if (selectedWeekStart !== toDateInputValue(startOfWeek(new Date())) || analysisInFlightRef.current) return;
     const day = toDateInputValue(new Date());
-    const syncedAt = data.connection.last_successful_sync_at ?? data.connection.last_sync_at ?? latestSyncRun?.finished_at ?? latestSyncRun?.started_at ?? "";
-    const storedSync = readAiSyncBase(aiSummary).syncAt ?? "";
-    if (recommendations?.asOf === day && storedSync === syncedAt) return;
+    if (noCurrentOpen) return;
+    const syncedAt = data.lastFullSync?.finished_at ?? data.connection.last_successful_sync_at ?? data.connection.last_sync_at ?? "";
+    const storedSync = readAiSyncBase(aiSummary);
+    if (recommendations?.asOf === day && (storedSync.syncAt ?? "") === syncedAt && storedSync.runId === (data.lastFullSync?.id ?? null)) return;
 
-    const version = [userId, selectedWeekStart, day, syncedAt].join("/");
+    const version = [userId, selectedWeekStart, day, syncedAt, data.lastFullSync?.id].join("/");
     if (autoAttemptRef.current === version) return;
     try {
       if (localStorage.getItem(`weekly-review:failed:${userId}`) === selectedWeekStart) {
@@ -248,7 +257,7 @@ export function WeeklyReviewPage() {
     }
     autoAttemptRef.current = version;
     void handleGenerateAnalysis(true);
-  }, [aiSummary, data, handleGenerateAnalysis, latestSyncRun, loading, recommendations, searchParams, selectedWeekStart, taskId, userId]);
+  }, [aiSummary, data, handleGenerateAnalysis, loading, noCurrentOpen, recommendations, searchParams, selectedWeekStart, taskId, userId]);
 
   function closeTask() {
     const params = new URLSearchParams(searchParams.toString());
@@ -295,8 +304,11 @@ export function WeeklyReviewPage() {
           <WeeklyAiAnalysisSection
             key={`${selectedWeekStart}/${aiSummary?.updated_at ?? ""}`}
             aiSummary={aiSummary}
+            connection={data.connection}
             recommendations={recommendations}
-            tasks={data.tasks}
+            tasks={currentTasks}
+            noCurrentOpen={noCurrentOpen}
+            lastFullSync={data.lastFullSync}
             selectedWeekStart={selectedWeekStart}
             hasEnoughData={summary.completedThisWeek.length + summary.openTasks.length + summary.eventsThisWeek.length > 0}
             analyzing={analyzing}
@@ -612,16 +624,22 @@ function SummarySection({
 
 function WeeklyAiAnalysisSection({
   aiSummary,
+  connection,
   recommendations,
   tasks,
+  lastFullSync,
+  noCurrentOpen,
   selectedWeekStart,
   hasEnoughData,
   analyzing,
   onGenerate,
 }: {
   aiSummary: RoutineAiSummary | null;
+  connection: NonNullable<WeeklyReviewData["connection"]>;
   recommendations: ReturnType<typeof readWeeklyRecommendations>;
   tasks: RoutineTask[];
+  lastFullSync: WeeklyReviewData["lastFullSync"];
+  noCurrentOpen: boolean;
   selectedWeekStart: string;
   hasEnoughData: boolean;
   analyzing: boolean;
@@ -632,6 +650,7 @@ function WeeklyAiAnalysisSection({
   const [usefulness, setUsefulness] = useState<"useful" | "not_useful" | null>(null);
   const [actionFeedback, setActionFeedback] = useState<FeedbackState>(null);
   const { syncAt } = readAiSyncBase(aiSummary);
+  const lastSuccessfulSync = connection.last_successful_sync_at ?? connection.last_sync_at;
   const currentWeek = selectedWeekStart === toDateInputValue(startOfWeek(new Date()));
 
   async function handleCopy() {
@@ -646,18 +665,33 @@ function WeeklyAiAnalysisSection({
 
   return (
     <SectionCard title={currentWeek ? "O que fazer agora" : "Prioridades da semana de " + formatDate(selectedWeekStart)}>
+      {connection.status !== "connected" ? (
+        <div role="status" className="mb-4 rounded-lg border border-amber-500/30 bg-amber-50 p-4 text-sm leading-6 text-amber-950 dark:bg-amber-500/10 dark:text-amber-100">
+          <p className="font-semibold">Google Tasks precisa ser reconectado</p>
+          <p>
+            As recomendações usam as tarefas salvas no Hub.
+            {lastSuccessfulSync ? " Última sincronização bem-sucedida em " + formatDateTime(lastSuccessfulSync) + "." : " A data da última sincronização bem-sucedida está indisponível."}
+          </p>
+          <a href="/api/routine/google-tasks/connect" className="mt-1 inline-block font-semibold underline underline-offset-4">Reconectar Google Tasks</a>
+        </div>
+      ) : null}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-ink-600 dark:text-slate-300" aria-live="polite">
           {analyzing ? "O Gemini está analisando prazos, notas e dependências…" : aiSummary?.summary_text ? (
             <>Análise do Gemini de {formatDateTime(aiSummary.updated_at)}{syncAt ? " · Tasks sincronizado em " + formatDateTime(syncAt) : ""}</>
           ) : hasEnoughData ? "Até três tarefas para começar, com base na última sincronização." : "Sincronize suas tarefas para obter recomendações."}
         </p>
-        <ActionButton type="button" variant={aiSummary?.summary_text ? "secondary" : "primary"} onClick={onGenerate} disabled={analyzing || !hasEnoughData}>
+        <ActionButton type="button" variant={aiSummary?.summary_text ? "secondary" : "primary"} onClick={onGenerate} disabled={analyzing || !hasEnoughData || noCurrentOpen}>
           {analyzing ? "Analisando…" : aiSummary?.summary_text ? "Atualizar análise" : "Gerar análise"}
         </ActionButton>
       </div>
 
-      {hidden ? (
+      {!lastFullSync && connection.status === "connected" ? (
+        <p className="mb-3 text-sm text-ink-600 dark:text-slate-300">Sem registro de uma sincronização completa. As recomendações usam as tarefas disponíveis no Hub.</p>
+      ) : null}
+      {noCurrentOpen ? (
+        <EmptyState title="Nenhuma tarefa aberta na última sincronização" description={lastFullSync?.tasks_seen === 0 ? "O Google Tasks devolveu uma lista vazia. As tarefas das sincronizações anteriores continuam no histórico." : "O Google Tasks não retornou tarefas abertas visíveis para recomendar. As conclusões continuam no histórico."} />
+      ) : hidden ? (
         <button type="button" className="text-sm font-semibold underline underline-offset-4" onClick={() => setHidden(false)}>Mostrar análise</button>
       ) : recommendations ? (
         <RecommendedTasks recommendations={recommendations} tasks={tasks} />
@@ -670,7 +704,7 @@ function WeeklyAiAnalysisSection({
         <EmptyState title="A última análise falhou" description={formatAiError(aiSummary.error_message)} />
       ) : null}
 
-      {aiSummary?.summary_text && !hidden ? (
+      {aiSummary?.summary_text && !hidden && !noCurrentOpen ? (
         <details className="mt-4 text-sm text-ink-600 dark:text-slate-300">
           <summary className="w-fit cursor-pointer font-medium">Opções da análise</summary>
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -1194,7 +1228,7 @@ function buildWeeklySummary(data: WeeklyReviewData | null, weekStartDate: string
     };
   }
 
-  const derived = buildWeeklyDerivedData(data.tasks, data.events, data.taskLists, data.categories, weekStartDate, weekEndDate);
+  const derived = buildWeeklyDerivedData(tasksForLastFullSync(data.tasks, data.lastFullSync), data.events, data.taskLists, data.categories, weekStartDate, weekEndDate);
 
   return {
     completedThisWeek: derived.completedThisWeek,
@@ -1231,7 +1265,7 @@ function buildMonthlyWeeks(data: WeeklyReviewData | null, month: string) {
     end.setDate(cursor.getDate() + 6);
     const weekStart = toDateInputValue(cursor);
     const weekEnd = toDateInputValue(end);
-    const derived = data ? buildWeeklyDerivedData(data.tasks, data.events, data.taskLists, data.categories, weekStart, weekEnd) : null;
+    const derived = data ? buildWeeklyDerivedData(tasksForLastFullSync(data.tasks, data.lastFullSync), data.events, data.taskLists, data.categories, weekStart, weekEnd) : null;
     weeks.push({
       weekStart,
       label: `Semana ${index}`,
@@ -1280,7 +1314,7 @@ function readAiSyncBase(aiSummary: RoutineAiSummary | null) {
   const record = isRecord(aiSummary?.input_summary_json) ? aiSummary?.input_summary_json : null;
   const syncBase = record && isRecord(record.sincronizacao_base) ? record.sincronizacao_base : null;
   const syncAt = syncBase && typeof syncBase.sincronizado_em === "string" ? syncBase.sincronizado_em : null;
-  return { syncAt };
+  return { syncAt, runId: syncBase?.execucao_id };
 }
 
 function readAiSuggestionSections(text: string) {

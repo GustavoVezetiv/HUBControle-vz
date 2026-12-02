@@ -21,6 +21,10 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+export function isOpenRecommendationTask(task: RoutineTask) {
+  return task.status === "needsAction" && !task.completed_at && !task.is_hidden && !(isRecord(task.raw_json) && task.raw_json.deleted === true);
+}
+
 function googleTaskUrl(value: unknown) {
   if (typeof value !== "string") return null;
   try {
@@ -85,7 +89,7 @@ export function recommendationContext(tasks: RoutineTask[], lists: Map<string, s
 
   const blocked: { title: string; dependency: string }[] = [];
   const available = tasks.filter(task => {
-    if (task.status !== "needsAction" || task.completed_at || task.is_hidden || (isRecord(task.raw_json) && task.raw_json.deleted === true)) return false;
+    if (!isOpenRecommendationTask(task)) return false;
     const dependency = pendingDependency(task, byTitle);
     if (dependency) {
       blocked.push({ title: task.title, dependency });

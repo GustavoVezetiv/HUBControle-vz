@@ -18,6 +18,7 @@ export type WeeklyReviewData = {
   weeklyReports: RoutineWeeklyReport[];
   aiSummaries: RoutineAiSummary[];
   syncRuns: RoutineSyncRun[];
+  lastFullSync: RoutineSyncRun | null;
 };
 
 export type WeeklyReviewSummary = {

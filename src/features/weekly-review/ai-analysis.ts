@@ -1,8 +1,8 @@
 import { defaultAiUserPreferences, profileToAiPreferences, type AiUserPreferences } from "@/features/ai/preferences";
 import type { AppSupabaseClient } from "@/features/shared/types";
 import { buildWeeklyDerivedData, resolveRoutineTaskContext } from "@/features/weekly-review/derived";
-import { loadAllRoutineTasks } from "@/features/weekly-review/queries";
-import { isRecord, readWeeklyRecommendations, recommendationContext, recommendationsText, resolveRecommendations, type RecommendationContext } from "@/features/weekly-review/recommendations";
+import { loadAllRoutineTasks, loadLastFullSync, tasksForLastFullSync } from "@/features/weekly-review/queries";
+import { isOpenRecommendationTask, isRecord, readWeeklyRecommendations, recommendationContext, recommendationsText, resolveRecommendations, type RecommendationContext } from "@/features/weekly-review/recommendations";
 import type {
   Json,
   Profile,
@@ -66,6 +66,7 @@ export type WeeklyAiInputSummary = {
   };
   sincronizacao_base: {
     sincronizado_em: string | null;
+    execucao_id: string | null;
     tipo: "manual" | "automatico" | "indisponivel";
     origem: string;
   };
@@ -107,7 +108,7 @@ export type WeeklyAiInputSummary = {
   observacoes_do_sistema: string[];
 };
 
-type AnalysisResult = { data: RoutineAiSummary | null; error: { message: string; technical?: string } | null };
+type AnalysisResult = { data: RoutineAiSummary | null; error: { message: string; technical?: string } | null; notice?: string };
 
 type WeeklyAiInputLimits = {
   completed: number;
@@ -139,6 +140,9 @@ export async function generateWeeklyAiAnalysis(
   }
 
   const source = sourceResult.data;
+  if (source.syncRuns.length && !source.tasks.some(isOpenRecommendationTask)) {
+    return { data: null, error: null, notice: "Nenhuma tarefa aberta foi vista na última sincronização completa do Google Tasks." };
+  }
   const asOf = reviewDate(source.profile?.timezone);
   const input = buildWeeklyAiInputSummary(source, weekStart, weekEnd);
   if (automatic) {
@@ -149,6 +153,7 @@ export async function generateWeeklyAiAnalysis(
     const json = saved?.input_summary_json;
     if (saved?.summary_text && saved.model === GEMINI_WEEKLY_REVIEW_MODEL && saved.week_end === weekEnd &&
         readWeeklyRecommendations(json)?.asOf === asOf && isRecord(json) && isRecord(json.sincronizacao_base) &&
+        json.sincronizacao_base.execucao_id === input.sincronizacao_base.execucao_id &&
         json.sincronizacao_base.sincronizado_em === input.sincronizacao_base.sincronizado_em) {
       return { data: saved, error: null };
     }
@@ -161,7 +166,7 @@ export async function generateWeeklyAiAnalysis(
   if (result.error || !result.data) return { data: null, error: result.error ?? { message: "Gemini respondeu sem recomendações válidas." } };
   const saveResult = await client.from("routine_ai_summaries").upsert({
     user_id: userId, week_start: weekStart, week_end: weekEnd, provider: GEMINI_PROVIDER,
-    model: GEMINI_WEEKLY_REVIEW_MODEL, error_message: null,
+    model: GEMINI_WEEKLY_REVIEW_MODEL, error_message: null, updated_at: new Date().toISOString(),
     summary_text: recommendationsText(result.data),
     input_summary_json: { ...input, recommendations: result.data } as unknown as Json,
   }, { onConflict: "user_id,week_start,provider" }).select("*").single();
@@ -204,7 +209,7 @@ export async function loadWeeklyAiSourceData(
       .order("week_start", { ascending: false })
       .limit(4),
     client.from("routine_google_connections").select("last_successful_sync_at,last_sync_at").eq("user_id", userId).eq("provider", "google_tasks").maybeSingle(),
-    client.from("routine_sync_runs").select("*").eq("user_id", userId).eq("provider", "google_tasks").order("started_at", { ascending: false }).limit(3),
+    loadLastFullSync(client, userId),
   ]);
 
   const error =
@@ -229,14 +234,14 @@ export async function loadWeeklyAiSourceData(
 
   return {
     data: {
-      tasks: (tasksResult.data ?? []) as RoutineTask[],
+      tasks: tasksForLastFullSync(tasksResult.data ?? [], syncRunsResult.data),
       events: (eventsResult.data ?? []) as RoutineTaskEvent[],
       taskLists: (listsResult.data ?? []) as RoutineTaskList[],
       categories: (categoriesResult.data ?? []) as RoutineCategory[],
       profile: (profileResult.data ?? null) as Profile | null,
       priorSummaries: (priorSummariesResult.data ?? []) as RoutineAiSummary[],
       connection: connectionResult.data ?? null,
-      syncRuns: (syncRunsResult.data ?? []) as RoutineSyncRun[],
+      syncRuns: syncRunsResult.data ? [syncRunsResult.data] : [],
     },
     error: null,
   };
@@ -247,10 +252,11 @@ function resolveWeeklyAiSyncBase(
   syncRuns: RoutineSyncRun[],
 ): WeeklyAiInputSummary["sincronizacao_base"] {
   const latestRun = syncRuns[0] ?? null;
-  const syncedAt = connection?.last_successful_sync_at ?? connection?.last_sync_at ?? latestRun?.finished_at ?? latestRun?.started_at ?? null;
+  const syncedAt = latestRun?.finished_at ?? connection?.last_successful_sync_at ?? connection?.last_sync_at ?? null;
 
   return {
     sincronizado_em: syncedAt,
+    execucao_id: latestRun?.id ?? null,
     tipo: "indisponivel",
     origem: latestRun ? "Última sincronização registrada no Hub." : "Sem sync run detalhado disponível.",
   };

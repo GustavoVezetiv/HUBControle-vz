@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import vm from "node:vm";
 import ts from "typescript";
 
@@ -18,6 +19,7 @@ function loadModule(name) {
   }).outputText;
   const loaded = { exports: {} };
   const localRequire = (specifier) => {
+    if (specifier === "node:crypto") return { default: crypto };
     if (specifier.startsWith("@/")) return loadModule(specifier.slice(2));
     if (specifier.startsWith(".")) return loadModule(path.posix.join(path.posix.dirname(name), specifier));
     throw new Error(`Unexpected weekly review test dependency: ${specifier}`);
@@ -32,6 +34,8 @@ function loadModule(name) {
 const { buildWeeklyDerivedData } = loadModule("features/weekly-review/derived");
 const { buildWeeklyAiInputSummary, requestGeminiWeeklyAnalysis, generateWeeklyAiAnalysis } = loadModule("features/weekly-review/ai-analysis");
 const { recommendationContext, resolveRecommendations, readWeeklyRecommendations } = loadModule("features/weekly-review/recommendations");
+const { loadLastFullSync, tasksForLastFullSync } = loadModule("features/weekly-review/queries");
+const { upsertTasksAndEvents } = loadModule("features/weekly-review/sync");
 
 const weekStart = "2026-06-15";
 const weekEnd = "2026-06-21";
@@ -224,6 +228,7 @@ assert.equal(recommendationContext([...examples, unlocked], new Map(), asOf).can
 // Exercise the full service against an owner-scoped, read-only fixture. Only the review itself can be saved.
 let storedSummary = null;
 let saves = 0;
+let fullSync = null;
 const simulatedClient = {
   from(table) {
     const records = { routine_tasks: examples, routine_task_lists: taskLists, routine_categories: categories };
@@ -231,7 +236,7 @@ const simulatedClient = {
     const query = {
       select: () => query, eq: () => query, lt: () => query, gte: () => query, lte: () => query, order: () => query, limit: () => query,
       range: async () => ({ data: rows, count: rows.length, error: null }),
-      maybeSingle: async () => ({ data: table === "routine_ai_summaries" ? storedSummary : null, error: null }),
+      maybeSingle: async () => ({ data: table === "routine_ai_summaries" ? storedSummary : table === "routine_sync_runs" ? fullSync : null, error: null }),
       then: (resolve) => resolve({ data: rows, error: null }),
       upsert(value) {
         assert.equal(table, "routine_ai_summaries");
@@ -250,6 +255,22 @@ assert.equal((await generate(true)).error, null);
 assert.equal(requests, 2, "second automatic opening must use the stored analysis");
 assert.equal(saves, 1);
 const saved = JSON.stringify(storedSummary);
+assert.ok(Number.isFinite(Date.parse(storedSummary.updated_at)));
+const goodRun = { id: "full-1", status: "success", started_at: "2026-12-02T12:00:00Z", finished_at: "2026-12-02T12:05:00Z", tasks_seen: 1 };
+const snapshot = [examples[0], { ...examples[1], last_seen_at: "2026-12-02T12:03:00Z" }, examples[4]];
+assert.deepEqual(Array.from(tasksForLastFullSync(snapshot, goodRun), task => task.id), ["soon", "done"]);
+assert.equal(tasksForLastFullSync(snapshot, null), snapshot, "legacy snapshots remain available until a completed full sync exists");
+for (const run of [{ ...goodRun, tasks_seen: 0 }, goodRun]) {
+  fullSync = run;
+  const empty = await generate(false);
+  assert.match(empty.notice, /Nenhuma tarefa aberta/);
+  assert.equal(empty.data, null);
+  assert.equal(requests, 2, "no Gemini call when the full sync confirms no eligible open tasks");
+  assert.equal(saves, 1, "keep the previous review as history");
+}
+fullSync = { ...goodRun, status: "failed" };
+assert.equal((await loadLastFullSync(simulatedClient, "user-1")).data, null);
+fullSync = null;
 fetchFixture = async () => Response.json({ error: { message: "sensitive fixture text", details: [{ reason: "API_KEY_INVALID" }] } }, { status: 400 });
 const revoked = await generate(false);
 assert.match(revoked.error.message, /recusou a chave/);
@@ -258,6 +279,38 @@ delete env.GEMINI_API_KEY;
 assert.match((await generate(false)).error.message, /GEMINI_API_KEY/);
 assert.equal(JSON.stringify(storedSummary), saved, "failure must preserve the last successful review");
 assert.equal(saves, 1);
+
+const historic = Array.from({ length: 1003 }, (_, i) => fixture("page-" + i, { confirmed_category_id: "manually-picked" }));
+const byGoogle = new Map(historic.map(item => [item.google_task_id, item]));
+const batches = [], pages = [];
+let savedSnapshots;
+const syncClient = { from(table) {
+  let selected = [];
+  const query = {
+    select: () => query, order: () => query, eq: () => query,
+    range: async (from, to) => { pages.push(from); return { data: historic.slice(from, to + 1), count: historic.length, error: null }; },
+    upsert(rows) {
+      assert.equal(table, "routine_tasks");
+      batches.push(rows.length);
+      assert.ok(rows.every(row => !("confirmed_category_id" in row)), "sync must not write the manually confirmed category");
+      selected = rows.map(row => byGoogle.get(row.google_task_id));
+      return query;
+    },
+    then: resolve => resolve({ data: selected, error: null }),
+    insert: async rows => { assert.equal(table, "routine_task_snapshots"); savedSnapshots = rows; return { error: null }; },
+  };
+  return query;
+} };
+const batchResult = await upsertTasksAndEvents(syncClient, "user-1", historic.map(item => ({
+  list: { id: "list-work", google_task_list_id: "list-work", title: "Trabalho", is_priority_queue: false },
+  payload: { id: item.google_task_id, title: item.title, status: item.status },
+})), [], "sync-complete");
+assert.equal(batchResult.error, null);
+assert.equal(batchResult.data.createdTasks, 0);
+assert.deepEqual(pages, [0, 500, 1000]);
+assert.deepEqual(batches, [500, 500, 3]);
+assert.equal(savedSnapshots.length, 1003);
+assert.equal(savedSnapshots.at(-1).confirmed_category_id, "manually-picked");
 
 console.log("Weekly review baseline, task priorities, provider errors and cache validation passed.");
 

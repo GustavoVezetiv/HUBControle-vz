@@ -1302,6 +1302,8 @@ Configuração OAuth:
 Escopo usado:
 - `https://www.googleapis.com/auth/tasks.readonly`
 
+Se a revisão indicar que a sincronização parou, use **Conectar Google Tasks** e depois **Sincronizar agora**. O acesso ao Tasks usa OAuth próprio. Em projetos externos do Google com a tela de consentimento em teste, o token de renovação desse escopo expira após sete dias. [Expiração do OAuth no Google](https://developers.google.com/identity/protocols/oauth2#expiration)
+
 Migrations necessárias:
 - `supabase/migrations/202606180001_routine_weekly_review_google_tasks.sql`
 - `supabase/migrations/202606180002_routine_ai_summaries.sql`
@@ -1323,7 +1325,9 @@ Como testar sincronização manual:
 
 O servidor consulta as tarefas do usuário com paginação e seleciona até 80 candidatas por prazo e lista. Envia ao Gemini referências temporárias, títulos, datas, notas de até 1.400 caracteres e contexto da semana e das preferências da pessoa. Cada recomendação apresenta uma tarefa executável, o motivo, um primeiro passo e, quando aplicável, uma informação que falta. O servidor confere as referências e monta os títulos e links a partir dos dados sincronizados. Quando a seleção é limitada, a interface informa quantas candidatas ficaram de fora.
 
-Um bloqueio explícito nas notas pode retirar a tarefa das recomendações. A relação entre tarefa e subtarefa indica hierarquia. Tarefas concluídas entram no histórico. O resultado fica em `routine_ai_summaries` por usuário e semana. A abertura da semana atual reaproveita a análise do dia e da última sincronização. Em caso de falha do provedor, a última análise válida continua disponível e o botão permite tentar novamente. Relatórios anteriores em texto continuam legíveis.
+Um bloqueio explícito nas notas pode retirar a tarefa das recomendações. A relação entre tarefa e subtarefa indica hierarquia. Tarefas concluídas entram no histórico. Quando há registro de uma sincronização completa, apenas tarefas abertas vistas nessa leitura concorrem às três sugestões. Se a conexão precisar ser renovada, a tela identifica a última sincronização bem-sucedida e oferece o link de reconexão.
+
+O resultado fica em `routine_ai_summaries` por usuário e semana. A abertura da semana atual reaproveita a análise do dia e da última sincronização. Em caso de falha do provedor, a última análise válida continua disponível e o botão permite tentar novamente. Relatórios anteriores em texto continuam legíveis.
 
 A chave e a chamada ao Gemini ficam no servidor. Para substituir a credencial, crie uma chave no projeto de nível gratuito do Google AI Studio. Na Vercel, abra o projeto **financeiro-vz → Settings → Environment Variables → GEMINI_API_KEY → Edit**, salve como **Secret** e publique um novo deployment para ativá-la. O modelo de texto usado na revisão tem entrada e saída gratuitas no Free Tier. [Chaves no Google AI Studio](https://aistudio.google.com/api-keys) · [Preços e cota do modelo](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 
@@ -1331,7 +1335,7 @@ Sincronização automática:
 
 - endpoint: `/api/routine/sync/google-tasks`
 - protegido por `CRON_SECRET`
-- configurado em `vercel.json` para rodar a cada 1 hora
+- configurado em `vercel.json` para rodar diariamente às 09h UTC (05h em Cuiabá)
 - usa o mesmo motor da sincronização manual
 - registra execuções em `routine_sync_runs`
 - atualiza `last_sync_attempt_at`, `last_successful_sync_at` e `last_sync_error`

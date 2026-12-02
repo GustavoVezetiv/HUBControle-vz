@@ -7,6 +7,7 @@ import {
 } from "@/features/weekly-review/google-tasks-auth";
 import { detectRoutineCategoryId, initialRoutineCategories, isPriorityQueueTitle } from "@/features/weekly-review/categories";
 import { buildWeeklyDerivedData } from "@/features/weekly-review/derived";
+import { loadAllRoutineTasks } from "@/features/weekly-review/queries";
 import type { AppSupabaseClient } from "@/features/shared/types";
 import type { Json, RoutineCategory, RoutineGoogleConnection, RoutineSyncRun, RoutineTask, RoutineTaskList } from "@/lib/supabase/types";
 
@@ -134,7 +135,7 @@ export async function syncGoogleTasksForUser(
       throw new Error(syncResult.error?.message ?? "Não foi possível salvar tarefas sincronizadas.");
     }
 
-    const reportResult = await upsertCurrentWeeklyReport(client, userId);
+    const reportResult = await upsertCurrentWeeklyReport(client, userId, new Set(syncedTasks.map(item => item.payload.id)));
     if (reportResult.error) {
       throw new Error(reportResult.error.message);
     }
@@ -384,17 +385,14 @@ async function upsertTaskLists(
   return { data: (result.data ?? []) as RoutineTaskListRow[], error: null };
 }
 
-async function upsertTasksAndEvents(
+export async function upsertTasksAndEvents(
   client: AppSupabaseClient,
   userId: string,
   syncedTasks: SyncedGoogleTask[],
   categories: RoutineCategory[],
   syncRunId: string | null,
 ) {
-  const existingResult = await client
-    .from("routine_tasks")
-    .select("*")
-    .eq("user_id", userId);
+  const existingResult = await loadAllRoutineTasks(client, userId);
 
   if (existingResult.error) {
     console.error("Erro técnico ao buscar tarefas locais:", existingResult.error);
@@ -405,7 +403,6 @@ async function upsertTasksAndEvents(
   const now = new Date().toISOString();
   const rows = syncedTasks.map(({ list, payload }) => {
     const title = payload.title?.trim() || "Tarefa sem título";
-    const existing = existingByGoogleId.get(payload.id);
     return {
       user_id: userId,
       google_task_id: payload.id,
@@ -419,7 +416,6 @@ async function upsertTasksAndEvents(
       updated_at_google: payload.updated ?? null,
       last_seen_at: now,
       detected_category_id: detectRoutineCategoryId({ title, notes: payload.notes, listTitle: list.title }, categories),
-      confirmed_category_id: existing?.confirmed_category_id ?? null,
       parent_google_task_id: payload.parent ?? null,
       position: payload.position ?? null,
       is_hidden: Boolean(payload.hidden),
@@ -434,17 +430,19 @@ async function upsertTasksAndEvents(
   const isInitialLoad = existingByGoogleId.size === 0;
   const events = buildEvents(userId, syncedTasks, existingByGoogleId, syncRunId, isInitialLoad);
 
-  const upsertResult = await client
-    .from("routine_tasks")
-    .upsert(rows, { onConflict: "user_id,google_task_id" })
-    .select("id,google_task_id");
-
-  if (upsertResult.error) {
-    console.error("Erro técnico ao salvar tarefas sincronizadas:", upsertResult.error);
-    return { data: null, error: { message: "Não foi possível salvar tarefas sincronizadas." } };
+  const taskIdByGoogleId = new Map<string, string>();
+  const categoryByGoogleId = new Map<string, string | null>();
+  for (let index = 0; index < rows.length; index += 500) {
+    const batch = rows.slice(index, index + 500);
+    // The manual category is intentionally absent from the update. Read its current value for the snapshot.
+    const upsert = await client.from("routine_tasks").upsert(batch, { onConflict: "user_id,google_task_id" })
+      .select("id,google_task_id,confirmed_category_id");
+    if (upsert.error || upsert.data.length !== batch.length) return { data: null, error: { message: "Não foi possível conferir todas as tarefas sincronizadas." } };
+    for (const task of upsert.data) {
+      taskIdByGoogleId.set(task.google_task_id, task.id);
+      categoryByGoogleId.set(task.google_task_id, task.confirmed_category_id);
+    }
   }
-
-  const taskIdByGoogleId = new Map((upsertResult.data ?? []).map((task) => [task.google_task_id, task.id]));
   const snapshots = rows
     .map((row) => ({
       user_id: userId,
@@ -457,7 +455,7 @@ async function upsertTasksAndEvents(
       due_date: row.due_date,
       completed_at: row.completed_at,
       detected_category_id: row.detected_category_id,
-      confirmed_category_id: row.confirmed_category_id,
+      confirmed_category_id: categoryByGoogleId.get(row.google_task_id) ?? null,
       raw_json: row.raw_json,
     }))
     .filter((row): row is NonNullable<typeof row> & { routine_task_id: string } => Boolean(row.routine_task_id));
@@ -568,7 +566,7 @@ function buildEvents(
   return events;
 }
 
-async function upsertCurrentWeeklyReport(client: AppSupabaseClient, userId: string) {
+async function upsertCurrentWeeklyReport(client: AppSupabaseClient, userId: string, seenIds: Set<string>) {
   const today = new Date();
   const weekStart = startOfWeek(today);
   const weekEnd = new Date(weekStart);
@@ -577,7 +575,7 @@ async function upsertCurrentWeeklyReport(client: AppSupabaseClient, userId: stri
   const weekEndDate = toDateInputValue(weekEnd);
 
   const [tasksResult, eventsResult, taskListsResult, categoriesResult] = await Promise.all([
-    client.from("routine_tasks").select("*").eq("user_id", userId),
+    loadAllRoutineTasks(client, userId),
     client
       .from("routine_task_events")
       .select("*")
@@ -598,7 +596,7 @@ async function upsertCurrentWeeklyReport(client: AppSupabaseClient, userId: stri
     return { data: null, error: { message: "Não foi possível gerar relatório semanal." } };
   }
 
-  const tasks = (tasksResult.data ?? []) as RoutineTask[];
+  const tasks = (tasksResult.data ?? []).filter(task => task.status === "completed" || task.completed_at || seenIds.has(task.google_task_id));
   const events = eventsResult.data ?? [];
   const taskLists = (taskListsResult.data ?? []) as RoutineTaskList[];
   const categories = (categoriesResult.data ?? []) as RoutineCategory[];

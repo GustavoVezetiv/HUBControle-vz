@@ -51,7 +51,7 @@ export async function POST(request: Request) {
     );
   }
 
-  return NextResponse.json({ summary: result.data });
+  return NextResponse.json({ summary: result.data, notice: result.notice });
 }
 
 function isValidDate(value: unknown): value is string {
