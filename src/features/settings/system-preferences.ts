@@ -12,7 +12,7 @@ export type InitialScreenRoute =
   | "/dashboard/goals"
   | "/dashboard/diagnostics";
 
-export type WeeklyReviewDefaultTab = "summary" | "completed" | "priorities" | "pending" | "kanban" | "month";
+export type WeeklyReviewDefaultTab = "summary" | "retrospective" | "completed" | "priorities" | "pending" | "kanban" | "month";
 export type ShortcutId =
   | "new-account"
   | "financial-inbox"
@@ -56,6 +56,7 @@ export const initialScreenOptions: Array<{ value: InitialScreenRoute; label: str
 
 export const weeklyReviewTabOptions: Array<{ value: WeeklyReviewDefaultTab; label: string }> = [
   { value: "summary", label: "Resumo" },
+  { value: "retrospective", label: "Retrospectiva" },
   { value: "completed", label: "Concluídas" },
   { value: "priorities", label: "Prioridades" },
   { value: "pending", label: "Pendências" },

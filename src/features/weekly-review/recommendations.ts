@@ -14,8 +14,34 @@ export type WeeklyRecommendation = {
 export type WeeklyRecommendations = {
   asOf: string;
   items: WeeklyRecommendation[];
+  waiting: WaitingTask[];
   uncertainties: string[];
 };
+
+export type WaitingTask = Pick<WeeklyRecommendation, "taskId" | "title" | "href" | "updatedAt"> & { dependency: string; source: "hub" | "google" | "analysis" };
+
+export function sameWaitingContext(saved: WeeklyRecommendations, tasks: RoutineTask[]) {
+  const current = tasks.filter(task => isOpenRecommendationTask(task) && task.hub_waiting_reason?.trim());
+  const previous = new Map(saved.waiting.filter(item => item.source === "hub").map(item => [item.taskId, item.dependency]));
+  return previous.size === current.length && current.every(task => previous.get(task.id) === task.hub_waiting_reason?.trim());
+}
+
+export function visibleRecommendations(saved: WeeklyRecommendations, tasks: RoutineTask[], asOf: string) {
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  const isCurrent = (item: { taskId: string; updatedAt: string | null }) => {
+    const task = byId.get(item.taskId);
+    return Boolean(task && isOpenRecommendationTask(task) && (!task.updated_at_google || !item.updatedAt || Date.parse(task.updated_at_google) === Date.parse(item.updatedAt)));
+  };
+  const waiting = recommendationContext(tasks, new Map(), asOf, 0).blocked;
+  const blockedIds = new Set(waiting.map(item => item.taskId));
+  for (const item of saved.waiting) {
+    if (item.source === "analysis" && saved.asOf === asOf && isCurrent(item) && !blockedIds.has(item.taskId)) {
+      waiting.push(item);
+      blockedIds.add(item.taskId);
+    }
+  }
+  return { items: saved.items.filter(item => isCurrent(item) && !blockedIds.has(item.taskId)), waiting };
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -39,10 +65,12 @@ export function taskHref(task: Pick<RoutineTask, "id" | "raw_json">) {
   return googleTaskUrl(link) ?? `?task=${encodeURIComponent(task.id)}`;
 }
 
-export function readWeeklyRecommendations(input: unknown): WeeklyRecommendations | null {
+export function readWeeklyRecommendations(input: unknown, includeLegacy = false): WeeklyRecommendations | null {
   const record = isRecord(input) && isRecord(input.recommendations) ? input.recommendations : null;
   if (!record || typeof record.asOf !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(record.asOf) ||
       !Array.isArray(record.items) || record.items.length > 3 || !Array.isArray(record.uncertainties)) return null;
+  const storedWaiting = includeLegacy && record.waiting === undefined ? [] : record.waiting;
+  if (!Array.isArray(storedWaiting)) return null;
 
   const items: WeeklyRecommendation[] = [];
   for (const item of record.items) {
@@ -54,7 +82,14 @@ export function readWeeklyRecommendations(input: unknown): WeeklyRecommendations
       updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : null, missingInfo: typeof item.missingInfo === "string" ? item.missingInfo : null,
     });
   }
-  return { asOf: record.asOf, items, uncertainties: record.uncertainties.filter((line): line is string => typeof line === "string") };
+  const waiting: WaitingTask[] = [];
+  for (const entry of storedWaiting) {
+    if (!isRecord(entry) || typeof entry.taskId !== "string" || typeof entry.title !== "string" || typeof entry.dependency !== "string" ||
+        (entry.source !== "hub" && entry.source !== "google" && entry.source !== "analysis")) return null;
+    waiting.push({ taskId: entry.taskId, title: entry.title, href: googleTaskUrl(entry.href) ?? "?task=" + encodeURIComponent(entry.taskId),
+      updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : null, dependency: entry.dependency, source: entry.source });
+  }
+  return { asOf: record.asOf, items, waiting, uncertainties: record.uncertainties.filter((line): line is string => typeof line === "string") };
 }
 
 function normalized(value: string) {
@@ -64,10 +99,25 @@ function normalized(value: string) {
 // Check explicit dependency clauses only. Google Tasks' parent field describes hierarchy.
 const dependencyClause = /^(?:(?:status|situacao)\s*:\s*)?(?:(?:esta|estou)\s+)?(?:bloqueio|bloquead[oa](?:\s+(?:por|ate))?|(?:depende|dependente)\s+d[aeo]|dependencias?|aguardando|aguardar|esperando|blocked\s+by|depends\s+on|waiting\s+(?:for|on))\b\s*[:–—-]?\s*(.*)/;
 
-function pendingDependency(task: RoutineTask, byTitle: Map<string, RoutineTask[]>) {
+function waitDate(clause: string, asOf: string) {
+  const match = clause.match(/\b(?:ate|a partir de|retomar (?:em|dia)|somente (?:em|dia))\s+(?:o dia\s+)?(?:(\d{4}-\d\d-\d\d)|(\d{1,2})\/(\d{1,2})\/(\d{4}))\b/);
+  if (!match) return null;
+  const date = match[1] ?? [match[4], match[3].padStart(2, "0"), match[2].padStart(2, "0")].join("-");
+  return date > asOf;
+}
+
+export function pendingDependency(task: RoutineTask, byTitle: Map<string, RoutineTask[]>, asOf: string) {
+  if (task.hub_waiting_reason?.trim()) return task.hub_waiting_reason.trim();
   for (const line of [task.title, ...(task.notes ?? "").split(/[\n;]|[.!?]\s+|\s[-–—]\s+/)]) {
     const clause = normalized(line).replace(/^[-*•]\s*/, "");
     const dependency = clause.match(dependencyClause)?.[1];
+    const isPaused = /\b(?:pausad[oa]|em pausa|suspens[oa]|em espera)\b/.test(clause) && !/\b(?:nao|nunca) (?:esta |foi )?(?:pausad|em pausa|suspens|em espera)/.test(clause);
+    const dated = waitDate(clause, asOf);
+    if ((isPaused || dependency !== undefined || /^(?:retomar|(?:iniciar |comecar )?(?:somente |so )?a partir de)\b/.test(clause)) && dated !== null) {
+      if (dated) return line.trim().slice(0, 240);
+      if (!/\b(?:aprovacao|resposta|entrega|retorno|liberacao)\b/.test(clause)) continue;
+    }
+    if (isPaused) return line.trim().slice(0, 240);
     if (dependency === undefined || /^(?:nenhum[a]?|resolvid[oa]|concluid[oa]|liberad[oa]|sem bloqueio)\b/.test(dependency)) continue;
     const target = dependency.replace(/^[“"'«\s]+|[”"'».!\s]+$/g, "");
     const matches = byTitle.get(target) ?? [];
@@ -87,19 +137,19 @@ export function recommendationContext(tasks: RoutineTask[], lists: Map<string, s
     byTitle.set(key, namesakes);
   }
 
-  const blocked: { title: string; dependency: string }[] = [];
+  const blocked: WaitingTask[] = [];
   const available = tasks.filter(task => {
     if (!isOpenRecommendationTask(task)) return false;
-    const dependency = pendingDependency(task, byTitle);
+    const dependency = pendingDependency(task, byTitle, asOf);
     if (dependency) {
-      blocked.push({ title: task.title, dependency });
+      blocked.push({ taskId: task.id, title: task.title, dependency, href: taskHref(task), updatedAt: task.updated_at_google, source: task.hub_waiting_reason?.trim() ? "hub" : "google" });
       return false;
     }
     return true;
   });
   const dateNumber = (date: string) => Date.parse(date.slice(0, 10) + "T00:00:00Z") / 86_400_000;
   const today = dateNumber(asOf);
-  const candidates = available.map(task => {
+  const candidates = (limit > 0 ? available : []).map(task => {
     const days = task.due_date ? dateNumber(task.due_date) - today : null;
     const list = lists.get(task.google_task_list_id) ?? "";
     // Due commitments lead the shortlist. An undated execution task can outrank a distant deadline.
@@ -125,28 +175,39 @@ export function resolveRecommendations(text: string, context: RecommendationCont
   if (!isRecord(answer) || !Array.isArray(answer.items) || !Array.isArray(answer.uncertainties) || answer.items.length > 3) return null;
   if (!answer.uncertainties.every((line: unknown) => typeof line === "string" && line.trim().length > 0)) return null;
   const uncertainties = (answer.uncertainties as string[]).slice(0, 4).map(line => line.trim());
+  const waiting = [...context.blocked];
+  if (!Array.isArray(answer.waiting) || answer.waiting.length > 6) return null;
+  for (const entry of answer.waiting) {
+    if (!isRecord(entry) || typeof entry.evidence !== "string" || !entry.evidence.trim()) return null;
+    const candidate = context.candidates.find(candidate => candidate.evidence.ref === entry.ref);
+    if (!candidate) return null;
+    const task = candidate.task;
+    const excerpt = entry.evidence.trim().slice(0, 240);
+    if (![task.title, task.notes ?? ""].some(field => normalized(field).includes(normalized(excerpt))) || waiting.some(other => other.taskId === task.id)) return null;
+    waiting.push({ taskId: task.id, title: task.title, href: taskHref(task), updatedAt: task.updated_at_google, dependency: excerpt, source: "analysis" });
+  }
   // A shorter ranking is legitimate only if the model explains the missing evidence.
-  if (answer.items.length < Math.min(3, context.candidates.length) && !uncertainties.length) return null;
+  if (answer.items.length < Math.min(3, context.candidates.length - (waiting.length - context.blocked.length)) && !uncertainties.length) return null;
   const items: WeeklyRecommendation[] = [];
   for (const item of answer.items) {
     if (!isRecord(item) || typeof item.reason !== "string" || !item.reason.trim() || typeof item.firstStep !== "string" || !item.firstStep.trim() ||
         (item.missingInfo != null && typeof item.missingInfo !== "string")) return null;
     const task = context.candidates.find(candidate => candidate.evidence.ref === item.ref)?.task;
-    if (!task || items.some(existing => existing.taskId === task.id)) return null;
+    if (!task || items.some(existing => existing.taskId === task.id) || waiting.some(other => other.taskId === task.id)) return null;
     const missing = typeof item.missingInfo === "string" ? item.missingInfo.trim() : "";
     items.push({
       taskId: task.id, title: task.title, href: taskHref(task), updatedAt: task.updated_at_google, dueDate: task.due_date,
       reason: item.reason.trim(), firstStep: item.firstStep.trim(), missingInfo: missing || (!task.due_date ? "Prazo não registrado." : null),
     });
   }
-  for (const task of context.blocked.slice(0, 3)) uncertainties.push(`${task.title} — ${task.dependency}`);
   if (context.omitted) uncertainties.push(`A seleção considerou ${context.candidates.length} tarefas abertas priorizadas por prazo e lista. Outras ${context.omitted} ficaram fora desta análise.`);
-  return { asOf, items, uncertainties: Array.from(new Set(uncertainties)) };
+  return { asOf, items, waiting, uncertainties: Array.from(new Set(uncertainties)) };
 }
 
 export function recommendationsText(result: WeeklyRecommendations) {
   const sections = result.items.map((item, i) => [`${i + 1}. ${item.title}`, item.reason, `Primeiro passo: ${item.firstStep}`, item.missingInfo, item.href].filter(Boolean).join("\n"));
   if (!sections.length) sections.push("Nenhuma tarefa pronta para recomendar agora.");
+  if (result.waiting.length) sections.push(["Aguardando alguém ou uma data", ...result.waiting.map(task => [task.title, task.dependency, task.href].join("\n"))].join("\n"));
   if (result.uncertainties.length) sections.push(["Para decidir", ...result.uncertainties].join("\n"));
   return sections.join("\n\n");
 }

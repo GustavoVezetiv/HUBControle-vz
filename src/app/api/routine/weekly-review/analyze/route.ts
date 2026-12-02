@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
-import { generateWeeklyAiAnalysis } from "@/features/weekly-review/ai-analysis";
+import { generateWeeklyAiAnalysis, type AnalysisStage } from "@/features/weekly-review/ai-analysis";
+import { createProgressResponse, wantsProgress } from "@/features/weekly-review/progress-stream";
 import { createClient } from "@/lib/supabase/server";
 
 type AnalyzeRequest = {
@@ -9,7 +10,13 @@ type AnalyzeRequest = {
   automatic?: boolean;
 };
 
-const running = new Map<string, ReturnType<typeof generateWeeklyAiAnalysis>>();
+type StageListener = (stage: AnalysisStage) => void;
+type Run = {
+  stage: AnalysisStage;
+  listeners: Set<StageListener>;
+  result: ReturnType<typeof generateWeeklyAiAnalysis>;
+};
+const running = new Map<string, Run>();
 
 export async function POST(request: Request) {
   const supabase = await createClient();
@@ -32,26 +39,34 @@ export async function POST(request: Request) {
   }
 
   const cacheKey = [auth.user.id, weekStart, weekEnd, body.automatic === true ? "automatic" : "manual"].join(":");
-  let pending = running.get(cacheKey);
-  if (!pending) {
-    pending = generateWeeklyAiAnalysis(supabase, auth.user.id, weekStart, weekEnd, body.automatic === true)
-      .finally(() => running.delete(cacheKey));
-    running.set(cacheKey, pending);
-  }
-  const result = await pending;
-
-  if (result.error) {
-    return NextResponse.json(
-      {
-        error: result.error.message,
-        technical: result.error.technical,
-        summary: result.data,
-      },
-      { status: result.data ? 200 : 400 },
-    );
+  let run = running.get(cacheKey);
+  if (!run) {
+    const listeners = new Set<StageListener>();
+    const result = generateWeeklyAiAnalysis(supabase, auth.user.id, weekStart, weekEnd, body.automatic === true, stage => {
+      const current = running.get(cacheKey);
+      if (current) current.stage = stage;
+      for (const notify of listeners) notify(stage);
+    }).finally(() => running.delete(cacheKey));
+    run = { stage: "reading", listeners, result };
+    running.set(cacheKey, run);
   }
 
-  return NextResponse.json({ summary: result.data, notice: result.notice });
+  const selected = run;
+  async function getResult(notify?: StageListener) {
+    if (notify) {
+      notify(selected.stage);
+      selected.listeners.add(notify);
+    }
+    try {
+      const result = await selected.result;
+      return { summary: result.data, notice: result.notice, error: result.error?.message, technical: result.error?.technical };
+    } finally {
+      if (notify) selected.listeners.delete(notify);
+    }
+  }
+  if (wantsProgress(request)) return createProgressResponse<AnalysisStage, Awaited<ReturnType<typeof getResult>>>(getResult);
+  const payload = await getResult();
+  return NextResponse.json(payload, { status: payload.error && !payload.summary ? 400 : 200 });
 }
 
 function isValidDate(value: unknown): value is string {

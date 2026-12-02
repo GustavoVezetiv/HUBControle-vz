@@ -1284,6 +1284,12 @@ Essa migration cria a tabela `diagnostic_alert_ignores`, usada para ocultar aler
 A rota `/dashboard/weekly-review` adiciona uma camada de leitura e histórico sobre o Google Tasks.
 O Hub VZ não edita, move ou conclui tarefas no Google; ele apenas lê, sincroniza, categoriza internamente e gera eventos/relatórios.
 
+Em **Retrospectiva**, selecione 7 dias, 1 mês, 3 meses, 9 meses ou 1 ano. A aba mostra entregas pela data de conclusão do Google, reaberturas observadas, projetos ou listas com atividade e tarefas sem avanço. A data da primeira coleta completa e os intervalos sem coleta delimitam a interpretação do histórico. O atalho é `/dashboard/weekly-review?tab=retrospective`. [Critérios da retrospectiva](docs/WEEKLY_REVIEW_RETROSPECTIVE.md)
+
+Na revisão, **Registrar ou revisar uma espera** permite informar a dependência de uma tarefa em aberto e limpar o motivo quando ela for liberada. O motivo fica no histórico privado de eventos do próprio usuário, com o tipo `HUB_WAITING_REASON`. A revisão lê o último valor salvo para a tarefa. O Gemini e a tela usam essa informação para separar ações disponíveis de esperas.
+
+A tela acompanha **Sincronizar agora** por listas inteiras e exibe o tempo decorrido. A análise semanal informa a etapa atual enquanto o Gemini está trabalhando. Os endpoints de sincronização e análise aceitam `Accept: application/x-ndjson` para acompanhar o progresso. Chamadores que pedem JSON continuam recebendo o resultado final em JSON.
+
 Configuração OAuth:
 - Crie um OAuth Client no Google Cloud Console.
 - Ative a Google Tasks API.

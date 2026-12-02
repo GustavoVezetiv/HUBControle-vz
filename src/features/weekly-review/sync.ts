@@ -8,6 +8,7 @@ import {
 import { detectRoutineCategoryId, initialRoutineCategories, isPriorityQueueTitle } from "@/features/weekly-review/categories";
 import { buildWeeklyDerivedData } from "@/features/weekly-review/derived";
 import { loadAllRoutineTasks } from "@/features/weekly-review/queries";
+import type { SyncListProgress } from "@/features/weekly-review/sync-progress";
 import type { AppSupabaseClient } from "@/features/shared/types";
 import type { Json, RoutineCategory, RoutineGoogleConnection, RoutineSyncRun, RoutineTask, RoutineTaskList } from "@/lib/supabase/types";
 
@@ -42,6 +43,7 @@ type SyncMode = "manual" | "auto";
 type SyncOptions = {
   mode?: SyncMode;
   syncRunId?: string | null;
+  onProgress?: (progress: SyncListProgress) => void;
 };
 
 type RoutineTaskListRow = {
@@ -113,6 +115,9 @@ export async function syncGoogleTasksForUser(
       throw new Error(listsResult.error ?? "Não foi possível ler listas do Google Tasks.");
     }
 
+    const totalLists = listsResult.data.length;
+    let processedLists = 0;
+    options.onProgress?.({ stage: "reading", processedLists, totalLists });
     const taskLists = await upsertTaskLists(client, userId, listsResult.data);
     if (taskLists.error) {
       throw new Error(taskLists.error.message);
@@ -128,8 +133,11 @@ export async function syncGoogleTasksForUser(
       for (const task of tasksResult.data.filter((item) => !item.deleted)) {
         syncedTasks.push({ list, payload: task });
       }
+      processedLists += 1;
+      options.onProgress?.({ stage: "reading", processedLists, totalLists });
     }
 
+    options.onProgress?.({ stage: "saving", processedLists, totalLists });
     const syncResult = await upsertTasksAndEvents(client, userId, syncedTasks, categoriesResult.data, syncRunId);
     if (syncResult.error || !syncResult.data) {
       throw new Error(syncResult.error?.message ?? "Não foi possível salvar tarefas sincronizadas.");
@@ -141,15 +149,17 @@ export async function syncGoogleTasksForUser(
     }
 
     const syncedAt = new Date().toISOString();
-    await markSyncSuccess(client, userId, syncedAt);
+    const connectionUpdate = await markSyncSuccess(client, userId, syncedAt);
+    if (connectionUpdate.error) throw new Error("Não foi possível salvar a data da sincronização.");
 
     if (syncRunId) {
-      await finishSyncRun(client, syncRunId, "success", {
+      const runError = await finishSyncRun(client, syncRunId, "success", {
         tasks_seen: syncedTasks.length,
         tasks_created: syncResult.data.createdTasks,
         tasks_updated: syncResult.data.updatedTasks,
         events_created: syncResult.data.eventsCreated,
       });
+      if (runError) throw new Error("Não foi possível salvar a conclusão da sincronização.");
     }
 
     return {
@@ -370,19 +380,20 @@ async function upsertTaskLists(
     raw_json: list as unknown as Json,
   }));
 
-  if (rows.length === 0) return { data: [] as RoutineTaskListRow[], error: null };
-
-  const result = await client
-    .from("routine_task_lists")
-    .upsert(rows, { onConflict: "user_id,google_task_list_id" })
-    .select("id,google_task_list_id,title,is_priority_queue");
-
-  if (result.error) {
-    console.error("Erro técnico ao salvar listas do Google Tasks:", result.error);
-    return { data: [] as RoutineTaskListRow[], error: { message: "Não foi possível salvar listas do Google Tasks." } };
+  const saved: RoutineTaskListRow[] = [];
+  for (let offset = 0; offset < rows.length; offset += 500) {
+    const batch = rows.slice(offset, offset + 500);
+    const result = await client
+      .from("routine_task_lists")
+      .upsert(batch, { onConflict: "user_id,google_task_list_id" })
+      .select("id,google_task_list_id,title,is_priority_queue");
+    if (result.error || result.data?.length !== batch.length) {
+      console.error("Erro técnico ao salvar listas do Google Tasks:", result.error ?? "Retorno incompleto.");
+      return { data: [] as RoutineTaskListRow[], error: { message: "Não foi possível confirmar todas as listas do Google Tasks." } };
+    }
+    saved.push(...result.data);
   }
-
-  return { data: (result.data ?? []) as RoutineTaskListRow[], error: null };
+  return { data: saved, error: null };
 }
 
 export async function upsertTasksAndEvents(
@@ -543,11 +554,22 @@ function buildEvents(
     }
 
     if (existing.status !== "completed" && status === "completed") {
-      events.push(buildEvent(userId, existing.id, payload.id, "COMPLETED", { status: existing.status }, { status }, eventAt, {}, syncRunId));
+      const completedAt = payload.completed && Number.isFinite(Date.parse(payload.completed)) ? payload.completed : null;
+      events.push(buildEvent(
+        userId, existing.id, payload.id, "COMPLETED", { status: existing.status },
+        { status, completed_at: completedAt, google_updated_at: payload.updated ?? null,
+          ...(!completedAt && !payload.updated ? { previous_seen_at: existing.last_seen_at } : {}) },
+        completedAt ?? eventAt, { time_source: completedAt ? "google_completed" : "sync_observation", observed_at: eventAt }, syncRunId,
+      ));
     }
 
     if (existing.status === "completed" && status !== "completed") {
-      events.push(buildEvent(userId, existing.id, payload.id, "REOPENED", { status: existing.status }, { status }, eventAt, {}, syncRunId));
+      events.push(buildEvent(
+        userId, existing.id, payload.id, "REOPENED", { status: existing.status, completed_at: existing.completed_at },
+        { status, google_updated_at: payload.updated ?? null,
+          ...(!existing.completed_at && !payload.updated ? { previous_seen_at: existing.last_seen_at } : {}) },
+        eventAt, { time_source: "sync_observation" }, syncRunId,
+      ));
     }
 
     if (existing.title !== title) {
@@ -667,7 +689,7 @@ async function markSyncAttempt(client: AppSupabaseClient, userId: string) {
 }
 
 async function markSyncSuccess(client: AppSupabaseClient, userId: string, syncedAt: string) {
-  await client
+  return client
     .from("routine_google_connections")
     .update({
       status: "connected",
@@ -713,6 +735,7 @@ async function finishSyncRun(
   if (result.error) {
     console.error("Erro técnico ao finalizar sync run:", result.error);
   }
+  return result.error;
 }
 
 async function findRecentRunningSync(client: AppSupabaseClient, userId: string) {

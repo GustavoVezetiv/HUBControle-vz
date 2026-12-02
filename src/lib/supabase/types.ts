@@ -520,6 +520,8 @@ export type RoutineTaskList = UserOwnedRow & {
 };
 
 export type RoutineTask = UserOwnedRow & {
+  /** Owner-supplied context from the Hub's task events, attached when reading the review. */
+  hub_waiting_reason?: string | null;
   google_task_id: string;
   google_task_list_id: string;
   routine_task_list_id: string | null;
