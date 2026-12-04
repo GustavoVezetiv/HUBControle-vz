@@ -203,13 +203,14 @@ export function suggestBankTransfers(rows: TransferSource[], evidence: Map<strin
     }
     const best = [...found.values()].sort((a, b) => b.rank - a.rank || a.sourceKey.localeCompare(b.sourceKey));
     const ambiguous = best.length > 1;
-    return [row.sourceKey, {
+    const suggestion = {
       possibleOwnTransfer: row.sameHolder || best.length === 1,
       reason: row.sameHolder ? "O documento informado para os dois participantes coincide." : best.length === 1
         ? "Há uma contraparte compatível em outra conta sincronizada." : null,
       ambiguous,
       matches: best.slice(0, 5).map(({ rank, ...match }) => ({ ...match, confidence: rank === 2 && !ambiguous ? "alta" : "média" })),
-    }] as const;
+    };
+    return [row.sourceKey, suggestion] as const;
   }));
   const ambiguousKeys = new Set([...suggestions].filter(([, suggestion]) => suggestion.ambiguous).map(([id]) => id));
   for (const row of rows) {
