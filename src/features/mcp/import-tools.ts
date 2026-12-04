@@ -21,6 +21,7 @@ import { buildOrganizzeImport, type ReconciliationDecision } from "../imports/or
 import { identifyBank } from "../imports/bank-identity";
 import { amountFilterSchema, getAmountRange, matchesAmount, matchesAmountCents, type AmountFilters } from "../shared/amount-filter";
 import { prepareMerchantChange } from "../pluggy/merchants";
+import { bankSearchText, maskBankIdentifier, redactBankText } from "../pluggy/bank-metadata";
 import { listReceiptDateCandidates, prepareReceiptLink, receiptSourceMatches, type ReceiptOperation } from "./import-receipts";
 import { prepareReceiptGroup, receiptGroupSourcesStillMatch, type ReceiptGroupOperation } from "./import-receipt-groups";
 import { isPluggyInvoiceKey, pluggyStatement, preparePluggyInvoice } from "./pluggy-invoices";
@@ -127,7 +128,7 @@ export const importTools = [
   ),
   tool(
     "hub_list_import_movements",
-    "Lista movimentações de origem na Caixa de Entrada. Filtra valores absolutos em reais ou centavos, banco, período, situação e pessoa do lançamento vinculado. Use sourceKey e expectedUpdatedAt para preparar revisões.",
+    "Lista movimentações da Caixa de Entrada. search encontra remetente, destinatário e descrição original. Retorna metadados mascarados e sugestões. Use sourceKey e expectedUpdatedAt para preparar revisões.",
     object({
       source: choices(["pluggy", "organizze"]),
       institution: choices(institutions.map((bank) => bank.id)),
@@ -152,7 +153,7 @@ export const importTools = [
   ),
   tool(
     "hub_get_import_movement",
-    "Detalha a origem, categorias e correspondências. receiptDateCandidates mostra recebimentos existentes de mesmo valor e data divergente para revisão explícita.",
+    "Detalha a origem, remetente e destinatário, operação e evidências de conciliação. receiptDateCandidates mostra recebimentos existentes de mesmo valor e data divergente para revisão explícita.",
     object({ sourceKey: string }, ["sourceKey"]),
   ),
   tool(
@@ -477,7 +478,8 @@ export async function runImportRead(name: string, args: Args, ctx: Context) {
     return {
       ...row,
       receiptDateCandidates,
-      merchantMetadata: { ...metadata, hasMerchantId: Boolean(merchantKey) },
+      merchantMetadata: { ...metadata, cnpj: maskBankIdentifier(metadata.cnpj, 2),
+        original: redactBankText(metadata.original), hasMerchantId: Boolean(merchantKey) },
     };
   }
   const filtered = movements
@@ -519,7 +521,7 @@ export async function runImportRead(name: string, args: Args, ctx: Context) {
       return (
         !args.search ||
         query(
-          `${row.description} ${row.category} ${row.origin === "pluggy" ? (row.merchant?.name ?? "") : ""}`,
+          `${row.description} ${row.category} ${row.origin === "pluggy" ? [row.merchant?.name, bankSearchText(row.bankMetadata)].join(" ") : ""}`,
         ).includes(query(args.search))
       );
     })
@@ -547,6 +549,11 @@ export async function runImportRead(name: string, args: Args, ctx: Context) {
       suggestedCategoryId: row.suggestedCategoryId,
       possibleMatches: row.candidates.length,
       merchant: row.origin === "pluggy" ? row.merchant : null,
+      ...(row.origin === "pluggy" ? {
+        bankMetadata: row.bankMetadata,
+        suggestedPerson: row.suggestedPerson,
+        transferSuggestion: row.transferSuggestion,
+      } : {}),
     })),
   };
 }
@@ -855,7 +862,8 @@ async function preparePluggy(
         sourceKey: row.sourceKey, action: item.action, description: row.description,
         sourceDate: receipt.sourceDate, recordedDate: receipt.recordedDate, amount: receipt.amountCents / 100,
         target: "income_sources", targetId: receipt.id, reason: receipt.reason,
-        ...summary, financialWrites: 0, reimbursementDeduction: 0,
+        ...summary, bankMetadata: row.bankMetadata, suggestedPerson: row.suggestedPerson,
+        transferSuggestion: row.transferSuggestion, financialWrites: 0, reimbursementDeduction: 0,
       },
     };
   }
@@ -1008,6 +1016,9 @@ async function preparePluggy(
       amount: row.amount,
       date: row.date,
       bank: row.bank,
+      bankMetadata: row.bankMetadata,
+      suggestedPerson: row.suggestedPerson,
+      transferSuggestion: row.transferSuggestion,
       classification,
       create,
       candidate:

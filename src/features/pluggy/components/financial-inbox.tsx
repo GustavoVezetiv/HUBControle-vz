@@ -44,6 +44,7 @@ import {
   readImportJson,
 } from "@/features/imports/http-response";
 import { normalizeDescription } from "@/features/imports/reconciliation";
+import { bankSearchText } from "../bank-metadata";
 
 const today = () =>
   new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Cuiaba" }).format(new Date());
@@ -487,7 +488,7 @@ export function FinancialInbox({
                       ? disposition.section === "pending"
                       : !row.selectedCategoryId || !row.selectedOwnership)) &&
       normalizeDescription(
-        `${row.description} ${row.merchant?.name ?? ""} ${row.merchantMetadata?.original ?? ""} ${row.bank} ${row.account} ${row.category} ${categoryNames.get(row.selectedCategoryId ?? "") ?? ""} ${row.historical.flatMap((reference) => [reference.category, ...reference.tags]).join(" ")}`,
+        `${row.description} ${bankSearchText(row.bankMetadata)} ${row.merchant?.name ?? ""} ${row.merchantMetadata?.original ?? ""} ${row.bank} ${row.account} ${row.category} ${categoryNames.get(row.selectedCategoryId ?? "") ?? ""} ${row.historical.flatMap((reference) => [reference.category, ...reference.tags]).join(" ")}`,
       ).includes(searchText)
     );
   });
@@ -841,7 +842,7 @@ export function FinancialInbox({
                   <input
                     className={`${inputClassName} pl-9`}
                     value={search}
-                    placeholder="Buscar descrição, categoria ou tag"
+                    placeholder="Buscar remetente, destinatário ou descrição"
                     onChange={(event) => {
                       setSearch(event.target.value);
                       setPage(0);

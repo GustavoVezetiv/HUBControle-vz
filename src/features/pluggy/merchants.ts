@@ -1,4 +1,5 @@
 import { normalizeDescription } from "../imports/reconciliation";
+import { maskBankIdentifier, redactBankText } from "./bank-metadata";
 import type { HubCategory } from "../organizze/types";
 
 export type MerchantAssociation = {
@@ -114,6 +115,9 @@ export function merchantMetadata(raw: Record<string, unknown>, institution: stri
 }
 
 export type MerchantMetadata = ReturnType<typeof merchantMetadata>;
+export function publicMerchantMetadata(meta: MerchantMetadata) {
+  return { ...meta, original: redactBankText(meta.original) ?? "", cnpj: maskBankIdentifier(meta.cnpj, 2), merchantKey: null };
+}
 export type MerchantHistory = {
   pattern: string;
   categoryId: string | null;

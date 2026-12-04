@@ -144,9 +144,12 @@ export function validateReview(
   };
 }
 
-export function isPluggyOrdinaryCreation(row: PluggyPreview["movements"][number] & { review: InboxReview }) {
+export function isPluggyOrdinaryCreation(row: PluggyPreview["movements"][number] & {
+  review: InboxReview; transferSuggestion?: { possibleOwnTransfer: boolean; ambiguous: boolean };
+}) {
   if (row.bankStatus !== "POSTED" || row.currency !== "BRL" || !row.amount || !Number.isFinite(row.amount) ||
-    row.candidates.length || row.review.targetId || !["new", "pending"].includes(row.review.state)) return false;
+    row.candidates.length || row.review.targetId || row.sameHolder || row.transferSuggestion?.possibleOwnTransfer ||
+    row.transferSuggestion?.ambiguous || !["new", "pending"].includes(row.review.state)) return false;
   const operation = normalizeDescription(row.operationType ?? "").replace(/[^a-z0-9]+/g, "_");
   const description = normalizeDescription(row.description);
   if (/^(?:own_transfer|internal_transfer|pix_interno|transferencia_entre_contas_proprias|pagamento_fatura|estorno(?:_tecnico)?|cashback|technical_reversal|informational|informativo)$/.test(operation) ||

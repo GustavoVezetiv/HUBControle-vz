@@ -5,6 +5,7 @@ import { latestOrganizzeBackup } from "@/features/organizze/backup";
 import { organizzeHistory } from "@/features/organizze/history";
 import { loadOrganizzeReferences } from "@/features/organizze/references";
 import { buildPluggyPreview } from "@/features/pluggy/preview";
+import { publicMerchantMetadata } from "@/features/pluggy/merchants";
 import { validatePeriod } from "@/features/organizze/extraction";
 import type { PluggySnapshot } from "@/features/pluggy/types";
 
@@ -42,11 +43,14 @@ async function preview(
     loadOrganizzeReferences(auth.client, auth.owner, snapshot.period),
     latestOrganizzeBackup(auth.owner),
   ]);
-  return buildPluggyPreview(
+  const data = buildPluggyPreview(
     snapshot,
     references,
     history ? organizzeHistory(history.snapshot) : null,
   );
+  return { ...data, movements: data.movements.map(row => ({
+    ...row, merchantMetadata: publicMerchantMetadata(row.merchantMetadata),
+  })) };
 }
 export async function GET(request: Request) {
   const auth = await session();

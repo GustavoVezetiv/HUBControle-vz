@@ -1468,6 +1468,11 @@ ou vinculá-los aos IDs existentes, preservando reembolsos e assinaturas.
 Regras confirmadas podem preencher categoria; titularidade permanece pendente
 por padrão. A nova migration de persistência foi preparada, sem aplicação em produção.
 Há atualização ao abrir a tela a cada 24h e rotina local opcional `npm run sync:pluggy`.
+
+A Caixa de Entrada e o MCP exibem os dados da operação e dos participantes que
+o Pluggy informou. A busca aceita nomes de remetentes e destinatários. A prévia
+pode recuperar metadados de versões históricas da mesma movimentação.
+[Auditoria dos metadados e critérios de conciliação](docs/PLUGGY_BANK_METADATA.md)
 **Histórico Organizze → somente referência** consulta categorias, tags e IDs
 preservados independentemente da migration pendente. Configuração privada,
 limites e revisão da migration em [docs/MEU_PLUGGY.md](docs/MEU_PLUGGY.md).

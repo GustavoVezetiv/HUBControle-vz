@@ -53,6 +53,7 @@ export type HubMovement = {
   invoiceId?: string | null;
   receivedDate?: string | null;
   inflowKind?: string | null;
+  linkedReimbursement?: boolean;
   isAutomatic?: boolean;
   isArchived?: boolean;
   origins?: string[];

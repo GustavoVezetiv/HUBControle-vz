@@ -1,6 +1,7 @@
 import type { AppSupabaseClient } from "@/features/shared/types";
 import type { PluggyDashboard } from "../pluggy/service";
 import { receiptAmountCents, receiptSource, receivedIncomes, recordedReceiptDate } from "./import-receipts";
+import { redactBankText } from "../pluggy/bank-metadata";
 
 type Context = { client: AppSupabaseClient; userId: string };
 type Movement = PluggyDashboard["movements"][number];
@@ -60,7 +61,7 @@ export async function prepareReceiptGroup(
     if (!recordedDate || !amountCents || !receipt.updated_at) throw new Error("O recebimento não tem data, valor ou versão conferível.");
     return {
       id: receipt.id, expectedUpdatedAt: receipt.updated_at, recordedDate, amountCents,
-      name: receipt.name, linkedReimbursement: Boolean(receipt.linked_reimbursement_id),
+      name: redactBankText(receipt.name), linkedReimbursement: Boolean(receipt.linked_reimbursement_id),
     };
   }).sort((a, b) => a.id.localeCompare(b.id));
   const totalCents = credits.reduce((sum, credit) => sum + credit.amountCents, 0);
@@ -68,10 +69,14 @@ export async function prepareReceiptGroup(
     throw new Error("A soma dos créditos deve ser igual à dos recebimentos selecionados, em centavos.");
   }
   const receipts = reviewedReceipts.map(({ id, expectedUpdatedAt, recordedDate, amountCents }) => ({ id, expectedUpdatedAt, recordedDate, amountCents }));
+  const creditEvidence = credits.map(credit => {
+    const row = dashboard.movements.find(row => row.sourceKey === credit.sourceKey);
+    return { ...credit, bankMetadata: row?.bankMetadata, suggestedPerson: row?.suggestedPerson };
+  });
   return {
     group: { credits, receipts, reason } satisfies ReceiptGroupOperation,
     review: {
-      sourceKey: selection.sourceKey, action: "link_receipts_group", credits, receipts: reviewedReceipts,
+      sourceKey: selection.sourceKey, action: "link_receipts_group", credits: creditEvidence, receipts: reviewedReceipts,
       totalCents, reason, financialWrites: 0, reimbursementDeduction: 0,
     },
   };

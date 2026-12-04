@@ -105,16 +105,18 @@ export function stageRows(
   categories: HubCategory[],
 ) {
   const rawByKey = new Map(snapshot.transactions.map((raw) => [`${raw.accountId}:${raw.id}`, raw]));
-  return preview.movements.map((row) => {
+  return preview.movements.flatMap((row) => {
+    const raw = rawByKey.get(`${row.accountId}:${row.id}`);
+    if (!raw) return [];
     const classification = matchRules(row.description, row.kind, rules, categories);
-    return {
+    return [{
       sourceKey: row.sourceKey,
       institution: snapshot.institution,
       itemId: snapshot.itemId,
       accountId: row.accountId,
       accountType: row.accountType,
       fetchedAt: snapshot.fetchedAt,
-      raw: rawByKey.get(`${row.accountId}:${row.id}`),
+      raw,
       categoryId: classification.categoryId,
       ownership: null,
       ruleIds: classification.ruleIds,
@@ -122,13 +124,14 @@ export function stageRows(
         row.candidates.length > 0 ||
         row.bankStatus !== "POSTED" ||
         !["expense", "income"].includes(row.kind),
-    };
+    }];
   });
 }
 
 export function unstagedRows(rows: ReturnType<typeof stageRows>, ledger: Map<string, LedgerEntry>) {
   return rows.filter((row) => {
     const entry = ledger.get(row.sourceKey);
+    if (entry && Date.parse(String(entry.latest.updatedAt)) > Date.parse(String(row.raw.updatedAt))) return false;
     // Match the existing RPC's update conditions; it remains authoritative and
     // still validates ownership/links under its transaction lock.
     return !entry || !entry.review.updatedAt ||

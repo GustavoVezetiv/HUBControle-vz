@@ -53,6 +53,16 @@ forem necessarios para a tarefa do usuario.
   `hub_list_import_movements` e detalhe os selecionados com
   `hub_get_import_movement`. Use `hub_list_import_rules` para apresentar regras
   salvas e sugestões do histórico, com suas justificativas.
+- Use `search` para encontrar o nome do remetente ou destinatário. Em
+  `bankMetadata`, consulte os participantes, os identificadores mascarados,
+  a modalidade, a descrição original e a referência da operação. Um
+  participante vazio significa que a origem consultada não o informou.
+  `recovered` indica que a leitura aproveitou uma versão histórica da mesma
+  movimentação.
+- Use `suggestedPerson` e `transferSuggestion` como indícios para revisão.
+  Um nome em comum não confirma a identidade, e um crédito não confirma
+  receita. Compare a evidência, o valor e o vínculo já existente. Para
+  reembolsos, dê preferência à conferência do recebimento já registrado.
 - Diferencie instituição, origem, categoria, titularidade e status. Mantenha
   a titularidade em aberto quando o responsável for desconhecido. Use tags do
   Organizze como referência de classificação.

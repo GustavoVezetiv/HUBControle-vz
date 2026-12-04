@@ -40,7 +40,7 @@ export async function loadOrganizzeReferences(
       allReferencePages((from, to) =>
         client
           .from("income_sources")
-          .select("id,name,amount,expected_date,received_date,source_type,category_id,person_id,inflow_kind,is_generated,archived_at,linked_module,linked_record_id", { count: "exact" })
+          .select("id,name,amount,expected_date,received_date,source_type,category_id,person_id,inflow_kind,is_generated,archived_at,linked_module,linked_record_id,linked_reimbursement_id", { count: "exact" })
           .eq("user_id", ownerId)
           .order("id")
           .range(from, to),
@@ -122,6 +122,7 @@ export async function loadOrganizzeReferences(
         date: row.expected_date,
         ownership: reviewedOwnership("income_sources", row.id), receivedDate: row.received_date, categoryId: row.category_id, personId: row.person_id, inflowKind: row.inflow_kind, isAutomatic: row.is_generated, isArchived: !!row.archived_at,
         origins: origins("income_sources", row.id), createdOrigin: createdOrigin("income_sources", row.id), linkedTo: row.linked_module ? `${row.linked_module} #${row.linked_record_id}` : null,
+        linkedReimbursement: Boolean(row.linked_reimbursement_id || row.linked_module === "reimbursements"),
         amountCents: Math.round(Number(row.amount) * 100),
         sourceType: row.source_type,
       })),

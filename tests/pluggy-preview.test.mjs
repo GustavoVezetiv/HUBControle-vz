@@ -55,9 +55,126 @@ function harness(overrides = {}, env = {}, globals = {}) {
 const load = harness();
 const { createPluggyReader } = load("src/features/pluggy/client.ts");
 const { buildPluggyPreview } = load("src/features/pluggy/preview.ts");
+const { bankEvidence, bankSearchText, recoverBankEvidence, suggestBankTransfers } = load("src/features/pluggy/bank-metadata.ts");
 const { buildPluggyInvoicePreview } = load("src/features/pluggy/invoice-reconciliation.ts");
 const { indexMerchantHistory, merchantEvidence, merchantMetadata, normalizeMerchant, recognizeMerchant, validCnpj } =
   load("src/features/pluggy/merchants.ts");
+
+test("bank metadata uses documented payer and receiver fields without serializing full identifiers", () => {
+  const reference = "E1823612020261103EXEMPLO";
+  const raw = {
+    descriptionRaw: "PIX com CPF 123.456.789-00",
+    operationType: "PIX", operationTypeAdditionalInfo: "Pix recebido", providerCode: "cod-001", providerId: "provider-42",
+    balance: 0, amountInAccountCurrency: 0, order: 0,
+    paymentData: {
+      paymentMethod: "PIX", referenceNumber: reference, receiverReferenceId: "pedido-42",
+      payer: { name: "João Exemplo", documentNumber: { type: "CPF", value: "123.456.789-00" }, accountNumber: "770001-2", branchNumber: "0415", routingNumber: "260" },
+      receiver: { name: "Maria Exemplo", documentNumber: { type: "CNPJ", value: "22.222.222/0001-22" }, routingNumberISPB: "00360305" },
+      boletoMetadata: { baseAmount: 100, discountAmount: 0, interestAmount: 1, digitableLine: "123456789123456789123456789123456789123456789" },
+    },
+    creditCardMetadata: { cardNumber: "4321", paymentType: "A_PRAZO", billPostDate: "2026-11-04" },
+  };
+  const { metadata, transfer } = bankEvidence(raw);
+  assert.equal(transfer, true);
+  assert.equal(metadata.paymentCoverage, "both_parties");
+  assert.equal(metadata.payer.institution, "Nubank");
+  assert.equal(metadata.receiver.institution, "Caixa");
+  assert.equal(metadata.payer.documentMasked, "••••00");
+  assert.equal(metadata.receiver.documentMasked, "••••22");
+  assert.equal(metadata.payer.accountMasked, "••••0012");
+  assert.equal(metadata.payer.branchMasked, "••••15");
+  assert.equal(metadata.referenceNumber, reference);
+  assert.equal(metadata.amountInAccountCurrency, 0);
+  assert.equal(metadata.boleto.discountAmount, 0);
+  assert.equal(metadata.card.numberMasked, "••••4321");
+  assert.match(bankSearchText(metadata), /João Exemplo.*Maria Exemplo/);
+  assert.doesNotMatch(JSON.stringify(metadata), /123\.456\.789|22\.222\.222|770001|0415|123456789123456789/);
+});
+
+test("absence, empty container, method only and the Nubank receiver-document-only shape are distinct", () => {
+  assert.equal(bankEvidence({}).metadata.paymentCoverage, "absent");
+  assert.equal(bankEvidence({ paymentData: { paymentMethod: null, payer: {} } }).metadata.paymentCoverage, "empty");
+  assert.equal(bankEvidence({ paymentData: { paymentMethod: "PIX" } }).metadata.paymentCoverage, "payment_only");
+  const partial = bankEvidence({ operationType: "OUTROS", paymentData: {
+    paymentMethod: "OTHER", receiver: { documentNumber: { type: "CPF", value: "***.321.***-**" } },
+  } });
+  assert.equal(partial.transfer, false);
+  assert.equal(partial.metadata.paymentCoverage, "one_party");
+  assert.equal(partial.metadata.payer, null);
+  assert.equal(partial.metadata.receiver.name, null);
+  assert.equal(partial.metadata.receiver.documentType, "CPF");
+});
+
+test("recovery fills gaps for the exact source and preserves original staged fields and contradictory parties", () => {
+  const current = { id: "id", accountId: "acct", amount: 102, date: "2026-11-03",
+    paymentData: { paymentMethod: "PIX", receiver: { name: "Novo Nome" } }, creditCardMetadata: { billId: "current" } };
+  const older = { ...current, amount: 1, date: "2026-11-01", descriptionRaw: "Original",
+    paymentData: { paymentMethod: "PIX", payer: { name: "Remetente " }, receiver: { name: "Outro Nome", routingNumber: "260" } },
+    creditCardMetadata: { billId: "old" } };
+  const got = recoverBankEvidence(current, { ...older, id: "unrelated", descriptionRaw: "Wrong" }, older);
+  assert.equal(got.recovered, true);
+  assert.equal(got.raw.amount, current.amount);
+  assert.equal(got.raw.date, current.date);
+  assert.equal(got.raw.creditCardMetadata.billId, "current");
+  assert.equal(got.raw.descriptionRaw, "Original");
+  assert.equal(got.raw.paymentData.receiver.routingNumber, undefined);
+  assert.equal(bankEvidence(got.raw).metadata.payer.name, "Remetente");
+  assert.equal(current.paymentData.payer, undefined);
+});
+
+test("cross-bank suggestions require reciprocal direction, evidence and cents, and report ambiguity", () => {
+  const first = { sourceKey: "debit", institutionId: "xp", accountId: "one", date: "2026-11-03", amount: -400,
+    currency: "BRL", direction: "DEBIT", bankStatus: "POSTED", explicitTransfer: true, accountType: "BANK", sameHolder: false };
+  const second = { ...first, sourceKey: "credit", institutionId: "nubank", accountId: "two", amount: 400, direction: "CREDIT" };
+  const duplicate = { ...second, sourceKey: "other-credit", accountId: "three" };
+  const pending = { ...duplicate, sourceKey: "pending", bankStatus: "PENDING" };
+  const metadata = bankEvidence({ paymentData: { paymentMethod: "PIX", referenceNumber: "exact-ref" } });
+  const scores = new Map([["debit", metadata], ["credit", metadata], ["pending", metadata]]);
+  assert.equal(suggestBankTransfers([first, second, duplicate, pending], scores).get("debit").matches[0].confidence, "alta");
+  assert.equal(suggestBankTransfers([first, duplicate], scores).get("debit").matches.length, 0);
+  scores.set("other-credit", metadata);
+  const ambiguous = suggestBankTransfers([first, second, duplicate], scores).get("debit");
+  assert.equal(ambiguous.ambiguous, true);
+  assert.equal(ambiguous.possibleOwnTransfer, false);
+  assert.equal(ambiguous.matches.length, 2);
+  assert.equal(suggestBankTransfers([first, second, duplicate], scores).get("credit").ambiguous, true);
+});
+
+test("MCP lists and details matching counterparties with the same masked metadata and owner restriction", async () => {
+  const owner = "11111111-1111-4111-8111-111111111111";
+  const raw = {
+    institution: "nubank", id: "tx", accountId: "acct", date: "2026-11-03", type: "CREDIT",
+    amount: 1127.63, currencyCode: "BRL", status: "PENDING", description: "Crédito",
+    paymentData: { payer: { name: "Álvaro Teste", documentNumber: { type: "CPF", value: "111.222.333-44" } },
+      receiver: { name: "Maria Teste" } },
+  };
+  const snapshot = { ownerId: owner, institution: "nubank", itemId: "item", complete: true,
+    period: { start: "2026-11-01", end: "2026-11-30" },
+    accounts: [{ id: raw.accountId, type: "BANK" }], bills: [], transactions: [raw] };
+  const row = buildPluggyPreview(snapshot, { ownerId: owner, invoices: [], categories: [], cards: [], movements: [],
+    people: [{ id: "person", name: "Alvaro Teste" }] }, null).movements[0];
+  const dashboard = { movements: [{ ...row, institutionId: "nubank", bank: "Nubank",
+    classification: {}, review: { state: "pending", reviewed: false } }] };
+  const tools = harness({
+    "./admin": {},
+    "../pluggy/service": { pluggyDashboard: async () => dashboard },
+  }, { PLUGGY_HUB_USER_ID: owner })("src/features/mcp/import-tools.ts");
+  const context = { client: {}, userId: owner };
+  for (const search of ["alvaro teste", "maria teste"]) {
+    const list = await tools.runImportRead("hub_list_import_movements", {
+      source: "pluggy", search, institution: "nubank", amountCents: 112763, offset: 0, limit: 1,
+    }, context);
+    assert.equal(list.total, 1);
+    assert.equal(list.items[0].suggestedPerson.id, "person");
+    assert.equal(list.items[0].personId, null);
+    assert.equal(list.items[0].bankMetadata.payer.documentMasked, "••••44");
+  }
+  const detail = await tools.runImportRead("hub_get_import_movement", { sourceKey: row.sourceKey }, context);
+  assert.equal(detail.bankMetadata.receiver.name, "Maria Teste");
+  assert.doesNotMatch(JSON.stringify(detail), /111\.222\.333/);
+  await assert.rejects(tools.runImportRead("hub_get_import_movement", { sourceKey: row.sourceKey },
+    { client: {}, userId: "other" }), /indisponível/);
+});
 
 test("card invoice preview reproduces the XP reference and separates carried balance, charges, and purchases", () => {
   const payment = (id, paymentDate, amount) => ({ id, paymentDate, amount, currencyCode: "BRL", valueType: "FULL_PAYMENT" });
@@ -1473,6 +1590,7 @@ test("dashboard API checks owner/CSRF, refuses arbitrary items and requires expl
         }),
       },
       "@/features/pluggy/service": {
+        publicPluggyDashboard: dashboard => dashboard,
         pluggyDashboard: async () => {
           calls.dashboard++;
           return fixture;
@@ -1911,6 +2029,7 @@ test("authenticated sync streams real progress and a final dashboard; foreign se
   const route = harness({
     "@/lib/supabase/server": { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: signedIn } }, error: null }) } }) },
     "@/features/pluggy/service": {
+      publicPluggyDashboard: dashboard => dashboard,
       syncPluggyBank: async (_id, _period, _due, emit) => { syncs++; emit({ phase: "transactions", message: "Página recebida", percent: 30 }); if (fails) throw new Error("PRIVATE_PROVIDER_BODY"); },
       pluggyDashboard: async () => fixture,
       pluggyMessage: () => "Consulta interrompida; backup preservado.",

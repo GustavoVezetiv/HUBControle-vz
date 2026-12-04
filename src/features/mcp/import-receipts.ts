@@ -1,8 +1,10 @@
 import type { AppSupabaseClient } from "@/features/shared/types";
 import type { PluggyDashboard } from "../pluggy/service";
+import { redactBankText } from "../pluggy/bank-metadata";
 
 type Context = { client: AppSupabaseClient; userId: string };
-type Movement = Pick<PluggyDashboard["movements"][number], "accountType" | "amount" | "bankStatus" | "currency" | "date" | "direction" | "kind" | "operationType" | "review">;
+type Movement = Pick<PluggyDashboard["movements"][number], "accountType" | "amount" | "bankStatus" | "currency" | "date" | "direction" | "kind" | "operationType" | "review"> &
+  Partial<Pick<PluggyDashboard["movements"][number], "sameHolder" | "transferSuggestion" | "suggestedPerson">>;
 
 export type ReceiptOperation = {
   id: string;
@@ -13,7 +15,7 @@ export type ReceiptOperation = {
   reason: string;
 };
 
-const columns = "id,name,amount,received_date,received_at,updated_at,inflow_kind,linked_reimbursement_id" as const;
+const columns = "id,name,amount,received_date,received_at,updated_at,inflow_kind,linked_reimbursement_id,person_id" as const;
 
 function dateOnly(value?: string | null) {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value))) return null;
@@ -33,7 +35,8 @@ export function receiptAmountCents(value: number | null) {
 
 export function receiptSource(row?: Movement) {
   if (!row || row.accountType !== "BANK" || row.kind !== "income" || row.direction !== "CREDIT" ||
-    row.bankStatus !== "POSTED" || row.currency !== "BRL" || row.review.targetId ||
+    row.bankStatus !== "POSTED" || row.currency !== "BRL" || row.review.targetId || row.sameHolder ||
+    row.transferSuggestion?.possibleOwnTransfer || row.transferSuggestion?.ambiguous ||
     ["PAGAMENTO_FATURA", "ESTORNO", "CASHBACK"].includes(row.operationType?.trim().toUpperCase()) ||
     ["reconciled", "own_transfer", "invoice_payment"].includes(row.review.state)) return null;
   const sourceDate = dateOnly(row.date);
@@ -60,11 +63,15 @@ export async function listReceiptDateCandidates(ctx: Context, row: Movement) {
   if (error) throw new Error("Não foi possível consultar recebimentos existentes.");
   return (data ?? []).flatMap((receipt) => {
     const date = recordedReceiptDate(receipt);
+    const personMatch = Boolean(row.suggestedPerson && receipt.person_id === row.suggestedPerson.id);
     return date && date !== source.sourceDate ? [{
-      id: receipt.id, name: receipt.name, recordedDate: date, amount: receipt.amount,
+      id: receipt.id, name: redactBankText(receipt.name), recordedDate: date, amount: receipt.amount,
       inflowKind: receipt.inflow_kind, linkedReimbursement: Boolean(receipt.linked_reimbursement_id),
+      personMatch, confidence: personMatch ? "média" : "baixa",
+      reason: personMatch ? "Mesmo valor e nome da contraparte coincide com a pessoa do recebimento. Confira a diferença de data." :
+        "Mesmo valor e datas diferentes. Confira a identidade antes de vincular.",
     }] : [];
-  });
+  }).sort((a, b) => Number(b.personMatch) - Number(a.personMatch));
 }
 
 export async function prepareReceiptLink(ctx: Context, row: Movement, id: string | undefined, reason: string | undefined) {

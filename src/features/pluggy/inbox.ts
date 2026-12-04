@@ -167,6 +167,10 @@ export function movementDisposition(row: InboxMovement): InboxDisposition {
       "Confira valor, moeda e data antes de preparar um lançamento.",
       "Revisão de dados",
     );
+  if (row.transferSuggestion?.possibleOwnTransfer || row.transferSuggestion?.ambiguous)
+    return result("reconciliation", "Possível transferência entre contas",
+      row.transferSuggestion.reason ?? "Há mais de uma contraparte compatível. Confira as contas e os participantes.",
+      "Transferência / pagamento");
   if (
     row.bankStatus === "POSTED" &&
     (row.candidates.some((item) => item.confidence?.score >= 85) ||

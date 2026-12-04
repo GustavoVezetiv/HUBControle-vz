@@ -16,6 +16,7 @@ import {
 import type { PluggyDashboard } from "../service";
 import type { InboxReview, Ownership } from "../types";
 import { BankBadge } from "./bank-badge";
+import { BankMetadataDetails } from "./bank-metadata-details";
 
 export const money = (value: number | null, currency = "BRL") =>
   value === null || !Number.isFinite(value)
@@ -166,6 +167,17 @@ export function InboxMovementRow({
             <Info aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
             {disposition.reason}
           </p>
+          <BankMetadataDetails data={row.bankMetadata} />
+          {row.suggestedPerson && <p>
+            <strong>Pessoa sugerida · confiança {row.suggestedPerson.confidence}</strong>{" "}
+            {row.suggestedPerson.name}. {row.suggestedPerson.reason}
+          </p>}
+          {row.transferSuggestion?.matches.length ? <ul className="space-y-2">
+            {row.transferSuggestion.matches.map(match => <li key={match.sourceKey}>
+              <strong>Contraparte em {dateLabel(match.date)} · <BankBadge bank={match.institutionId} /></strong>
+              {" · "}Confiança {match.confidence}. {match.reason}
+            </li>)}
+          </ul> : null}
           <details>
             <summary className="cursor-pointer text-xs font-medium text-ink-600">
               Classificação atual e origem
