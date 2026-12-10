@@ -562,13 +562,13 @@ function registerTests() {
     assert.equal(confirms, 1);
   });
 
-  test("the authenticated real catalogue contains 85 tools and OAuth security schemes", async () => {
+  test("the authenticated real catalogue contains 88 tools and OAuth security schemes", async () => {
     const harness = createHarness();
     const { response, body } = await harness.request("tools/list");
     assert.equal(response.status, 200);
     const listed = body.result.tools;
-    assert.equal(listed.length, 85);
-    assert.equal(new Set(listed.map((tool) => tool.name)).size, 85);
+    assert.equal(listed.length, 88);
+    assert.equal(new Set(listed.map((tool) => tool.name)).size, 88);
     for (const name of ["hub_list_people", "hub_list_categories", "hub_archive_record", "hub_import_subscriptions", "hub_list_pluggy_invoices"]) {
       assert.ok(listed.some((tool) => tool.name === name), `Missing requested tool: ${name}`);
     }
@@ -583,11 +583,11 @@ function registerTests() {
     assertNoExecution(harness);
   });
 
-  test("disabling writes preserves the 30 real read tools", async () => {
+  test("disabling writes preserves the 32 real read tools", async () => {
     const harness = createHarness({ writesEnabled: false });
     const { response, body } = await harness.request("tools/list");
     assert.equal(response.status, 200);
-    assert.equal(body.result.tools.length, 30);
+    assert.equal(body.result.tools.length, 32);
     assert.ok(body.result.tools.every((tool) => tool.annotations.readOnlyHint));
     assertNoExecution(harness);
   });

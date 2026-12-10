@@ -7,6 +7,7 @@ import { allReferencePages } from "@/features/shared/paginated-rows";
 import { outstandingReimbursementCents } from "@/features/reimbursements/interest";
 import type { Json, Reimbursement } from "@/lib/supabase/types";
 import { importTools, isImportTool, validateImportTool, runImportRead, runImportWrite } from "./import-tools";
+import { reportTools, isReportTool, validateReportTool, runReportTool } from "./report-tools";
 import { isReimbursementSettlementTool, reimbursementSettlementTools, runReimbursementSettlementTool, validateReimbursementSettlementTool } from "./reimbursement-settlement";
 import {
   extendedHubTools,
@@ -160,7 +161,7 @@ const baseHubTools: Tool[] = [
   }, ["idempotencyKey", "id", "expectedUpdatedAt", "amount", "receivedDate"])),
 ];
 
-export const hubTools: Tool[] = [...baseHubTools, ...extendedHubTools, ...importTools, ...reimbursementSettlementTools];
+export const hubTools: Tool[] = [...baseHubTools, ...extendedHubTools, ...importTools, ...reimbursementSettlementTools, ...reportTools];
 
 const writeNames = new Set(hubTools.filter((tool) => !tool.annotations.readOnlyHint).map((tool) => tool.name));
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -192,6 +193,7 @@ const numeric = (value: unknown, name: string, positive: boolean) => {
 };
 
 export function validateToolArguments(name: string, value: unknown): Arguments {
+  if (isReportTool(name)) return validateReportTool(name, value);
   if (isReimbursementSettlementTool(name)) return validateReimbursementSettlementTool(name, value);
   if (isImportTool(name)) return validateImportTool(name, value);
   if (isExtendedHubTool(name)) return validateExtendedToolArguments(name, value);
@@ -233,6 +235,7 @@ export function validateToolArguments(name: string, value: unknown): Arguments {
 }
 
 export async function runReadTool(name: string, args: Arguments, { client, userId }: Context) {
+  if (isReportTool(name)) return runReportTool(name, args, { client, userId });
   if (isImportTool(name)) return runImportRead(name, args, { client, userId });
   if (isExtendedHubTool(name)) return runExtendedReadTool(name, args, { client, userId });
   const limit = Number(args.limit ?? 50);
@@ -341,6 +344,7 @@ export async function runReadTool(name: string, args: Arguments, { client, userI
 
 export async function runWriteTool(name: string, args: Arguments, { client, userId }: Context) {
   if (!writeNames.has(name)) throw new Error("Operação de escrita desconhecida.");
+  if (isReportTool(name)) return runReportTool(name, args, { client, userId });
   if (isReimbursementSettlementTool(name)) return runReimbursementSettlementTool(name, args, { client, userId });
   if (isImportTool(name)) return runImportWrite(name, args, { client, userId });
   const idempotency = String(args.idempotencyKey);

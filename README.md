@@ -1281,6 +1281,10 @@ Essa migration cria a tabela `diagnostic_alert_ignores`, usada para ocultar aler
 
 ## Revisão semanal com Google Tasks
 
+A Central de Relatórios fica em `/dashboard/reports`, no menu Financeiro. A
+[documentação dos relatórios](docs/FINANCIAL_REPORTS.md) descreve os indicadores,
+os filtros, as exportações, o cadastro de cartões e a migration preparada.
+
 A rota `/dashboard/weekly-review` adiciona uma camada de leitura e histórico sobre o Google Tasks.
 O Hub VZ não edita, move ou conclui tarefas no Google; ele apenas lê, sincroniza, categoriza internamente e gera eventos/relatórios.
 

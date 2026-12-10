@@ -25,6 +25,8 @@
     "test:organizze": "node --test tests/organizze-preview.test.mjs",
     "test:organizze:db": "node --test tests/organizze-import-db.test.mjs",
     "test:pluggy": "node --test tests/pluggy-preview.test.mjs",
+    "test:reports": "node --test tests/financial-reports.test.mjs",
+    "preview:reports": "node scripts/preview-financial-reports.mjs",
     "sync:pluggy": "node scripts/sync-pluggy.mjs",
     "extract:organizze": "node scripts/extract-organizze.mjs",
     "test:reimbursements:usability": "node --test tests/reimbursement-usability.test.mjs",
