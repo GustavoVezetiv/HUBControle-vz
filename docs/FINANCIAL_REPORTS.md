@@ -99,9 +99,26 @@ A API Pluggy foi consultada em leitura para o caso de 19/11/2026. Ela apresenta
 PPRO e PPRO *MICROSOFT, ambos de R$ 449,90, no cartão XP e pendentes de revisão.
 Esses registros são possíveis duplicatas e permanecem separados.
 
-A revisão de banco da migration, a persistência real de associações e o teste
-autenticado de todas as novas rotas dependem do ambiente de homologação. A
-migration está preparada e não foi aplicada em produção nesta implementação.
+A migration `20261210000100_financial_report_settings.sql` foi aplicada e
+registrada em produção em 10/12/2026, após conferir ausência da versão, ausência
+de chaves duplicadas e RLS com isolamento por proprietário. O RPC permanece
+`security invoker`, sem execução anônima. Criação, repetição idempotente,
+conflito de versão, atualização e auditoria foram testados sob o papel
+`authenticated`, em uma transação integralmente revertida.
+
+O commit `4ae3cf2` foi publicado no domínio oficial pelo deployment
+`dpl_47CQarPg9oYfijatioGTg7oCLX5y`. A tela autenticada carregou os dados reais.
+A descoberta OAuth, PKCE, resource binding e resposta 401 sem token passaram
+no script de produção. Uma consulta MCP autenticada das conexões confirmou os
+cinco bancos e o histórico Organizze. As três ferramentas novas têm cobertura
+automatizada, mas sua chamada autenticada pelo ChatGPT ainda depende da
+atualização do catálogo da conexão. A skill atualizada permanece preparada no
+repositório; seu pacote não foi republicado nesta entrega.
+
+O rollback da aplicação pode promover novamente o deployment anterior
+`dpl_7kYHzMr5PPsVunLmj6KaeZtTqDRW`. A migration é aditiva e pode permanecer
+instalada nesse rollback, preservando os cadastros analíticos já salvos.
+Nenhum lançamento financeiro ou reembolso foi alterado na publicação.
 
 Investimentos são saldos observados, com a cobertura que as integrações oferecem.
 Evolução patrimonial e rendimentos realizados dependem de uma série e de
