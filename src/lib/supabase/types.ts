@@ -205,6 +205,7 @@ export type CreditCardInvoice = UserOwnedRow & ArchiveFields & {
   third_party_amount: number;
   paid_amount: number;
   paid_at: string | null;
+  pluggy_statement: Json | null;
   notes: string | null;
 };
 
@@ -246,6 +247,7 @@ export type Reimbursement = UserOwnedRow & ArchiveFields & {
   description: string | null;
   expected_amount: number;
   received_amount: number;
+  compensated_amount?: number;
   late_interest_enabled: boolean;
   late_interest_rate: number;
   late_interest_frequency: "daily" | "monthly";
@@ -518,6 +520,8 @@ export type RoutineTaskList = UserOwnedRow & {
 };
 
 export type RoutineTask = UserOwnedRow & {
+  /** Owner-supplied context from the Hub's task events, attached when reading the review. */
+  hub_waiting_reason?: string | null;
   google_task_id: string;
   google_task_list_id: string;
   routine_task_list_id: string | null;
@@ -735,8 +739,11 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+        mcp_confirm_reimbursement_settlement: { Args: { p_user_id: string; p_request_id: string; p_signature: string }; Returns: Json };
         mcp_confirm_import_reviews: { Args: { p_user_id: string; p_request_id: string; p_signature: string }; Returns: Json };
+        mcp_confirm_pluggy_financial_reviews: { Args: { p_user_id: string; p_request_id: string; p_signature: string }; Returns: Json };
         pluggy_inbox_ready: { Args: Record<string, never>; Returns: boolean };
+        save_report_setting: { Args: { p_change: Json }; Returns: string };
         stage_pluggy_rows: { Args: { p_rows: Json }; Returns: Json };
         review_pluggy_row: { Args: { p_source_key: string; p_review: Json; p_expected_updated_at: string }; Returns: Json };
         save_pluggy_rule: { Args: { p_rule: Json }; Returns: string };

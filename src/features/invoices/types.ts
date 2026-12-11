@@ -47,6 +47,20 @@ export function invoiceToFormValues(invoice: InvoiceRow): InvoiceFormValues {
   };
 }
 
+export function invoiceOutstanding(invoice: Pick<InvoiceRow, "total_amount" | "paid_amount">) {
+  return Math.max(Math.round(Number(invoice.total_amount) * 100) - Math.round(Number(invoice.paid_amount) * 100), 0) / 100;
+}
+
+export function summarizeInvoiceBalances(invoices: InvoiceRow[]) {
+  const active = invoices.filter((invoice) => invoice.status !== "canceled" && invoice.status !== "cancelled");
+  const payable = active.filter((invoice) => invoice.status !== "paid");
+  const openTotal = payable.filter((invoice) => invoice.status !== "overdue").reduce((total, invoice) => total + invoiceOutstanding(invoice), 0);
+  const overdueTotal = payable.filter((invoice) => invoice.status === "overdue").reduce((total, invoice) => total + invoiceOutstanding(invoice), 0);
+  const paidAmount = active.reduce((total, invoice) => total + Number(invoice.paid_amount), 0);
+  const nextDue = payable.sort((a, b) => a.due_date.localeCompare(b.due_date))[0];
+  return { openTotal, overdueTotal, paidAmount, nextDue };
+}
+
 export function calculateInvoiceSummary(
   invoice: InvoiceRow,
   transactions: InvoiceTransactionRow[],
@@ -65,7 +79,7 @@ export function calculateInvoiceSummary(
   return {
     invoiceTotal: Number(invoice.total_amount || transactionTotal),
     paidAmount: Number(invoice.paid_amount),
-    pendingAmount: Math.max(Number(invoice.total_amount || transactionTotal) - Number(invoice.paid_amount), 0),
+    pendingAmount: invoiceOutstanding({ total_amount: Number(invoice.total_amount || transactionTotal), paid_amount: invoice.paid_amount }),
     reimbursableAmount: transactions
       .filter((tx) => tx.is_reimbursable)
       .reduce((sum, tx) => sum + Number(tx.amount), 0),

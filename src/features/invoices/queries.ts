@@ -4,6 +4,8 @@ import { logFinancialLinkCreated, logFinancialLinkUpdated } from "@/features/lin
 import { archiveRecord, restoreArchivedRecord } from "@/features/shared/archive";
 import type { AppSupabaseClient } from "@/features/shared/types";
 
+const managedInvoiceError = { message: "Os valores da fatura são atualizados pela conciliação do Meu Pluggy." };
+
 export async function listInvoices(client: AppSupabaseClient) {
   return client.from("credit_card_invoices").select("*").is("archived_at", null).order("due_date", { ascending: true });
 }
@@ -27,7 +29,16 @@ export async function updateInvoice(client: AppSupabaseClient, id: string, value
     return { data: null, error: { message: "Não foi possível carregar a fatura atual." } };
   }
 
-  const result = await client.from("credit_card_invoices").update(toPayload(undefined, values)).eq("id", id).select("*").single();
+  const payload = toPayload(undefined, values);
+  const current = currentResult.data;
+  if (current.pluggy_statement && (
+    payload.credit_card_id !== current.credit_card_id || payload.reference_month !== current.reference_month ||
+    payload.closing_date !== current.closing_date || payload.due_date !== current.due_date ||
+    payload.total_amount !== current.total_amount || payload.paid_amount !== current.paid_amount || payload.status !== current.status
+  )) return { data: null, error: managedInvoiceError };
+
+  const result = await client.from("credit_card_invoices")
+    .update(current.pluggy_statement ? { notes: payload.notes } : payload).eq("id", id).select("*").single();
 
   if (!result.error && result.data) {
     await safeLogFieldDiffs(client, result.data.user_id, "credit_card_invoices", result.data.id, currentResult.data, result.data);
@@ -67,6 +78,16 @@ export async function getInvoiceDetail(client: AppSupabaseClient, id: string) {
   return { invoice, cards, transactions, reimbursements };
 }
 
+export async function checkInvoicePaymentSource(client: AppSupabaseClient, userId: string, invoiceId: string) {
+  const { data, error } = await client.from("credit_card_invoices")
+    .select("pluggy_statement,paid_amount,total_amount,status")
+    .eq("id", invoiceId).eq("user_id", userId).is("archived_at", null).single();
+
+  if (error || !data) return { data: null, error: { message: "Não foi possível conferir a fatura antes do pagamento." } };
+  if (data.pluggy_statement) return { data: null, error: managedInvoiceError };
+  return { data, error: null };
+}
+
 export async function registerInvoicePayment(
   client: AppSupabaseClient,
   userId: string,
@@ -75,8 +96,11 @@ export async function registerInvoicePayment(
   paymentDate: string,
   linkedIncomeSourceId?: string | null,
 ) {
-  const nextPaidAmount = Number(invoice.paid_amount || 0) + amount;
-  const total = Number(invoice.total_amount || 0);
+  const current = await checkInvoicePaymentSource(client, userId, invoice.id);
+  if (current.error || !current.data) return { data: null, error: current.error };
+
+  const nextPaidAmount = Number(current.data.paid_amount || 0) + amount;
+  const total = Number(current.data.total_amount || 0);
   const nextStatus = nextPaidAmount >= total ? "paid" : "partial";
   const paidAt = `${paymentDate}T00:00:00.000Z`;
 
@@ -108,8 +132,8 @@ export async function registerInvoicePayment(
     action: "payment_registered",
     field_name: null,
     old_value: {
-      paid_amount: invoice.paid_amount,
-      status: invoice.status,
+      paid_amount: current.data.paid_amount,
+      status: current.data.status,
     },
     new_value: {
       paid_amount: result.data.paid_amount,
@@ -123,7 +147,7 @@ export async function registerInvoicePayment(
     },
   });
 
-  if (invoice.status !== "paid" && result.data.status === "paid") {
+  if (current.data.status !== "paid" && result.data.status === "paid") {
     await safeLogAction(client, {
       user_id: userId,
       module: "credit_card_invoices",

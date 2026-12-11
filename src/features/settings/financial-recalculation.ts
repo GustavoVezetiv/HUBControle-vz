@@ -1,5 +1,6 @@
 import type { AppSupabaseClient } from "@/features/shared/types";
 import { safeLogAction } from "@/features/audit/logger";
+import { outstandingReimbursementPrincipal } from "@/features/reimbursements/interest";
 import type {
   CreditCard,
   CreditCardInvoice,
@@ -22,6 +23,7 @@ type InvoicePreviewSource = Pick<
   | "reimbursable_amount"
   | "third_party_amount"
   | "paid_amount"
+  | "pluggy_statement"
 >;
 
 type InvoicePreviewTransaction = Pick<
@@ -36,7 +38,7 @@ type PurchasePreviewSource = Pick<
 
 type ReimbursementPreviewSource = Pick<
   Reimbursement,
-  "id" | "description" | "expected_amount" | "received_amount" | "status" | "expected_date" | "received_date"
+  "id" | "description" | "expected_amount" | "received_amount" | "compensated_amount" | "status" | "expected_date" | "received_date"
 >;
 
 type CreditCardLabel = Pick<CreditCard, "id" | "name">;
@@ -60,6 +62,7 @@ export type FinancialInvoiceRecalculationRow = {
   dueDate: string;
   status: string;
   isPaid: boolean;
+  isPluggyManaged: boolean;
   changed: boolean;
   current: FinancialInvoiceDerivedTotals;
   recalculated: FinancialInvoiceDerivedTotals;
@@ -117,7 +120,7 @@ export async function buildFinancialRecalculationPreview(
   const [invoiceResult, transactionResult, reimbursementResult, purchaseResult, cardsResult] = await Promise.all([
     client
       .from("credit_card_invoices")
-      .select("id,credit_card_id,reference_month,due_date,status,total_amount,personal_amount,reimbursable_amount,third_party_amount,paid_amount")
+      .select("id,credit_card_id,reference_month,due_date,status,total_amount,personal_amount,reimbursable_amount,third_party_amount,paid_amount,pluggy_statement")
       .eq("user_id", userId)
       .is("archived_at", null),
     client
@@ -127,7 +130,7 @@ export async function buildFinancialRecalculationPreview(
       .is("archived_at", null),
     client
       .from("reimbursements")
-      .select("id,description,expected_amount,received_amount,status,expected_date,received_date")
+      .select("id,description,expected_amount,received_amount,compensated_amount,status,expected_date,received_date")
       .eq("user_id", userId)
       .is("archived_at", null),
     client
@@ -154,6 +157,7 @@ export async function buildFinancialRecalculationPreview(
 
   const invoiceRows = (invoiceResult.data ?? []).map((invoice: InvoicePreviewSource) => {
     const transactions = transactionsByInvoiceId.get(invoice.id) ?? [];
+    const isPluggyManaged = Boolean(invoice.pluggy_statement);
     const recalculated = deriveInvoiceTotals(transactions);
     const current = {
       totalAmount: Number(invoice.total_amount || 0),
@@ -161,6 +165,7 @@ export async function buildFinancialRecalculationPreview(
       reimbursableAmount: Number(invoice.reimbursable_amount || 0),
       thirdPartyAmount: Number(invoice.third_party_amount || 0),
     };
+    if (isPluggyManaged) recalculated.totalAmount = current.totalAmount;
 
     return {
       invoiceId: invoice.id,
@@ -169,6 +174,7 @@ export async function buildFinancialRecalculationPreview(
       dueDate: invoice.due_date,
       status: invoice.status,
       isPaid: invoice.status === "paid",
+      isPluggyManaged,
       changed: !sameInvoiceTotals(current, recalculated),
       current,
       recalculated,
@@ -176,7 +182,7 @@ export async function buildFinancialRecalculationPreview(
   });
 
   const reimbursementRows = (reimbursementResult.data ?? []).map((reimbursement: ReimbursementPreviewSource) => {
-    const openAmount = getReimbursementOpenAmount(reimbursement.expected_amount, reimbursement.received_amount, reimbursement.status);
+    const openAmount = getReimbursementOpenAmount(reimbursement);
     const suggestedStatus = deriveReimbursementStatus(reimbursement, today);
     const statusWillChange = suggestedStatus !== reimbursement.status;
 
@@ -248,7 +254,7 @@ export async function executeFinancialRecalculation(
     const updateResult = await client
       .from("credit_card_invoices")
       .update({
-        total_amount: row.recalculated.totalAmount,
+        ...(row.isPluggyManaged ? {} : { total_amount: row.recalculated.totalAmount }),
         personal_amount: row.recalculated.personalAmount,
         reimbursable_amount: row.recalculated.reimbursableAmount,
         third_party_amount: row.recalculated.thirdPartyAmount,
@@ -394,21 +400,16 @@ function deriveReimbursementStatus(reimbursement: ReimbursementPreviewSource, to
     return reimbursement.status;
   }
 
-  const openAmount = getReimbursementOpenAmount(
-    reimbursement.expected_amount,
-    reimbursement.received_amount,
-    reimbursement.status,
-  );
+  const openAmount = getReimbursementOpenAmount(reimbursement);
 
   if (openAmount <= 0) return "received";
   if (reimbursement.expected_date && reimbursement.expected_date < today) return "late";
-  if (Number(reimbursement.received_amount || 0) > 0) return "partial";
+  if (Number(reimbursement.received_amount || 0) > 0 || Number(reimbursement.compensated_amount || 0) > 0) return "partial";
   return "expected";
 }
 
-function getReimbursementOpenAmount(expectedAmount: number, receivedAmount: number, status: string) {
-  if (reimbursementTerminalStatuses.has(status)) return 0;
-  return normalizeMoney(Math.max(Number(expectedAmount || 0) - Number(receivedAmount || 0), 0));
+function getReimbursementOpenAmount(reimbursement: ReimbursementPreviewSource) {
+  return reimbursementTerminalStatuses.has(reimbursement.status) ? 0 : outstandingReimbursementPrincipal(reimbursement);
 }
 
 function sameMoney(left: number, right: number) {

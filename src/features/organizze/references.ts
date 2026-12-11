@@ -1,36 +1,9 @@
 import type { AppSupabaseClient } from "@/features/shared/types";
 import type { Period, References } from "./types";
 import { validatePeriod } from "./extraction";
+import { allReferencePages } from "../shared/paginated-rows";
 
-// Explicit ranges prevent silently accepting the Data API's default row limit.
-export async function allReferencePages<T>(
-  query: (
-    from: number,
-    to: number,
-  ) => PromiseLike<{ data: T[] | null; error: unknown; count: number | null }>,
-): Promise<T[]> {
-  const rows: T[] = [];
-  let expected: number | null = null;
-  for (let offset = 0; offset < 200000; offset += 500) {
-    const result = await query(offset, offset + 499);
-    if (
-      result.error ||
-      !result.data ||
-      result.count === null ||
-      (expected !== null && expected !== result.count)
-    ) {
-      throw new Error(
-        "Não foi possível conferir todas as referências do Hub (ou os dados mudaram durante a consulta).",
-      );
-    }
-    expected = result.count;
-    rows.push(...result.data);
-    if (rows.length === expected) return rows;
-    if (result.data.length !== 500 || rows.length > expected)
-      throw new Error("Referências truncadas; conciliação incompleta.");
-  }
-  throw new Error("Limite de referências excedido; conciliação incompleta.");
-}
+export { allReferencePages } from "../shared/paginated-rows";
 
 export async function loadOrganizzeReferences(
   client: AppSupabaseClient,
@@ -67,7 +40,7 @@ export async function loadOrganizzeReferences(
       allReferencePages((from, to) =>
         client
           .from("income_sources")
-          .select("id,name,amount,expected_date,received_date,source_type,category_id,person_id,inflow_kind,is_generated,archived_at,linked_module,linked_record_id", { count: "exact" })
+          .select("id,name,amount,expected_date,received_date,source_type,category_id,person_id,inflow_kind,is_generated,archived_at,linked_module,linked_record_id,linked_reimbursement_id", { count: "exact" })
           .eq("user_id", ownerId)
           .order("id")
           .range(from, to),
@@ -149,6 +122,7 @@ export async function loadOrganizzeReferences(
         date: row.expected_date,
         ownership: reviewedOwnership("income_sources", row.id), receivedDate: row.received_date, categoryId: row.category_id, personId: row.person_id, inflowKind: row.inflow_kind, isAutomatic: row.is_generated, isArchived: !!row.archived_at,
         origins: origins("income_sources", row.id), createdOrigin: createdOrigin("income_sources", row.id), linkedTo: row.linked_module ? `${row.linked_module} #${row.linked_record_id}` : null,
+        linkedReimbursement: Boolean(row.linked_reimbursement_id || row.linked_module === "reimbursements"),
         amountCents: Math.round(Number(row.amount) * 100),
         sourceType: row.source_type,
       })),

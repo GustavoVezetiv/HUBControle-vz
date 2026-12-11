@@ -1,4 +1,5 @@
 import type { PluggyDashboard } from "./service";
+import { billAdjustmentLabels } from "./bill-movement";
 
 export type InboxMovement = PluggyDashboard["movements"][number];
 
@@ -75,6 +76,19 @@ export function movementDisposition(row: InboxMovement): InboxDisposition {
           ? "Pagamento de fatura"
           : "Referência",
     );
+  if (row.kind === "card_bill_component") {
+    const component = row.billComponent;
+    const label = component && component !== "purchase" && component !== "payment" && component !== "credit"
+      ? billAdjustmentLabels[component]
+      : "Componente da fatura";
+    return result(
+      "ignored",
+      "Na fatura",
+      "Este valor fica na conferência do ciclo do cartão e fora das novas compras.",
+      label,
+      true,
+    );
+  }
   if (row.review.reviewed && row.review.state === "pending")
     return result(
       "pending",
@@ -153,6 +167,10 @@ export function movementDisposition(row: InboxMovement): InboxDisposition {
       "Confira valor, moeda e data antes de preparar um lançamento.",
       "Revisão de dados",
     );
+  if (row.transferSuggestion?.possibleOwnTransfer || row.transferSuggestion?.ambiguous)
+    return result("reconciliation", "Possível transferência entre contas",
+      row.transferSuggestion.reason ?? "Há mais de uma contraparte compatível. Confira as contas e os participantes.",
+      "Transferência / pagamento");
   if (
     row.bankStatus === "POSTED" &&
     (row.candidates.some((item) => item.confidence?.score >= 85) ||

@@ -16,8 +16,9 @@ import { getPeriodValue, isAnyDateInPeriod, parsePeriodSearchParams, type Period
 import type { FeedbackState } from "@/features/shared/types";
 import { clearViewPreference, loadViewPreference, preferenceRecord, preferenceText, saveViewPreference } from "@/features/shared/view-preferences";
 import { calculateInvoiceCycleForReferenceMonth, generateFutureInvoicesForCard } from "@/features/invoices/auto-invoices";
-import { archiveInvoice, createInvoice, listInvoiceCards, listInvoices, registerInvoicePayment, updateInvoice } from "@/features/invoices/queries";
-import { emptyInvoiceForm, invoiceToFormValues, type InvoiceCard, type InvoiceFormValues, type InvoiceRow } from "@/features/invoices/types";
+import { PluggyInvoicePreviewPanel } from "@/features/invoices/components/pluggy-invoice-preview";
+import { archiveInvoice, checkInvoicePaymentSource, createInvoice, listInvoiceCards, listInvoices, registerInvoicePayment, updateInvoice } from "@/features/invoices/queries";
+import { emptyInvoiceForm, invoiceOutstanding, invoiceToFormValues, summarizeInvoiceBalances, type InvoiceCard, type InvoiceFormValues, type InvoiceRow } from "@/features/invoices/types";
 import { InsufficientCashModal, LinkedEntryModal } from "@/features/linked-entries/components";
 import { checkCashAvailabilityForPayment, createLinkedEntry, logPaymentContinuedWithoutSufficientEntry } from "@/features/linked-entries/queries";
 import type { CashAvailability, LinkedEntryContext, LinkedEntryFormValues } from "@/features/linked-entries/types";
@@ -89,13 +90,7 @@ export function InvoicesCrud() {
     });
   }, [cardFilter, cards, periodInvoices, search, statusFilter]);
 
-  const summary = useMemo(() => {
-    const openTotal = periodInvoices.filter((i) => i.status === "open" || i.status === "closed").reduce((s, i) => s + Number(i.total_amount), 0);
-    const overdueTotal = periodInvoices.filter((i) => i.status === "overdue").reduce((s, i) => s + Number(i.total_amount), 0);
-    const paidThisMonth = periodInvoices.filter((i) => i.status === "paid").reduce((s, i) => s + Number(i.paid_amount), 0);
-    const nextDue = periodInvoices.filter((i) => i.status !== "paid" && i.status !== "cancelled").sort((a, b) => a.due_date.localeCompare(b.due_date))[0];
-    return { openTotal, overdueTotal, paidThisMonth, nextDue };
-  }, [periodInvoices]);
+  const summary = useMemo(() => summarizeInvoiceBalances(periodInvoices), [periodInvoices]);
 
   useEffect(() => {
     if (process.env.NODE_ENV !== "development" || loading) return;
@@ -257,6 +252,10 @@ export function InvoicesCrud() {
   }
 
   async function handlePayment(invoice: InvoiceRow, paymentAmount: string, paymentDate: string) {
+    if (invoice.pluggy_statement) {
+      setFeedback({ type: "error", message: "Confira o pagamento na conciliação da fatura do Meu Pluggy." });
+      return;
+    }
     const amount = Number(paymentAmount);
     if (Number.isNaN(amount) || amount <= 0) {
       setFeedback({ type: "error", message: "Informe um valor de pagamento maior que zero." });
@@ -355,6 +354,11 @@ export function InvoicesCrud() {
     setFeedback(null);
     try {
       const client = createClient();
+      const invoiceSource = await checkInvoicePaymentSource(client, userId, pendingPayment.invoice.id);
+      if (invoiceSource.error) {
+        setFeedback({ type: "error", message: invoiceSource.error.message });
+        return;
+      }
       const entry = await createLinkedEntry(client, userId, context, values);
       if (entry.error || !entry.data) {
         setFeedback({ type: "error", message: entry.error?.message ?? "Não foi possível registrar a entrada vinculada." });
@@ -436,11 +440,12 @@ export function InvoicesCrud() {
       <CrudFeedback feedback={feedback} />
       <PeriodFilter value={period} onChange={setPeriod} syncUrl />
       <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Faturas abertas" value={formatCurrency(summary.openTotal)} helper="Abertas ou fechadas." tone="warning" />
-        <StatCard label="Faturas atrasadas" value={formatCurrency(summary.overdueTotal)} helper="Maior risco." tone="danger" />
-        <StatCard label="Pago no período" value={formatCurrency(summary.paidThisMonth)} helper="Faturas pagas no período filtrado." tone="success" />
-        <StatCard label="Próximo vencimento" value={summary.nextDue ? formatDate(summary.nextDue.due_date) : "-"} helper={summary.nextDue ? formatCurrency(Number(summary.nextDue.total_amount)) : "Sem fatura aberta."} tone="info" />
+        <StatCard label="Saldo em aberto" value={formatCurrency(summary.openTotal)} helper="Inclui faturas pagas parcialmente." tone="warning" />
+        <StatCard label="Saldo atrasado" value={formatCurrency(summary.overdueTotal)} helper="Faturas marcadas como atrasadas." tone="danger" />
+        <StatCard label="Pago nas faturas do período" value={formatCurrency(summary.paidAmount)} helper="Inclui pagamentos parciais." tone="success" />
+        <StatCard label="Próximo vencimento" value={summary.nextDue ? formatDate(summary.nextDue.due_date) : "-"} helper={summary.nextDue ? `${formatCurrency(invoiceOutstanding(summary.nextDue))} em aberto` : "Sem fatura aberta."} tone="info" />
       </section>
+      <PluggyInvoicePreviewPanel period={period} />
       <SectionCard title="Filtros">
         <div className="grid gap-3 md:grid-cols-3">
           <input className={inputClassName} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar por cartão ou mês" />
@@ -515,6 +520,7 @@ export function InvoicesCrud() {
                             <th className="px-4 py-3">Vencimento</th>
                             <th className="px-4 py-3">Total</th>
                             <th className="px-4 py-3">Pago</th>
+                            <th className="px-4 py-3">Saldo</th>
                             <th className="px-4 py-3">Status</th>
                             <th className="px-4 py-3 text-right">Ações</th>
                           </tr>
@@ -531,6 +537,7 @@ export function InvoicesCrud() {
                               <td className="px-4 py-3 text-ink-600">{formatDate(invoice.due_date)}</td>
                               <td className="px-4 py-3 text-ink-950">{formatCurrency(Number(invoice.total_amount))}</td>
                               <td className="px-4 py-3 text-ink-600">{formatCurrency(Number(invoice.paid_amount))}</td>
+                              <td className="px-4 py-3 text-ink-600">{formatCurrency(invoiceOutstanding(invoice))}</td>
                               <td className="px-4 py-3 text-ink-600">{optionLabel(invoiceStatusOptions, invoice.status)}</td>
                               <td className="px-4 py-3">
                                 <div className="flex flex-wrap justify-end gap-2">
@@ -540,7 +547,9 @@ export function InvoicesCrud() {
                                   >
                                     Lançamentos
                                   </Link>
-                                  <ActionButton variant="secondary" onClick={() => setModal({ mode: "payment", invoice })}>Registrar pagamento</ActionButton>
+                                  {!invoice.pluggy_statement && (
+                                    <ActionButton variant="secondary" onClick={() => setModal({ mode: "payment", invoice })}>Registrar pagamento</ActionButton>
+                                  )}
                                   <ActionButton variant="secondary" onClick={() => setModal({ mode: "edit", invoice })}>Editar</ActionButton>
                                   <ActionButton variant="danger" onClick={() => void handleDelete(invoice)}>Arquivar</ActionButton>
                                 </div>
@@ -590,6 +599,7 @@ export function InvoicesCrud() {
 
 function InvoiceModal({ modal, cards, saving, onClose, onSubmit }: { modal: Extract<ModalState, { mode: "create" | "edit" }>; cards: InvoiceCard[]; saving: boolean; onClose: () => void; onSubmit: (values: InvoiceFormValues) => void; }) {
   const [values, setValues] = useState<InvoiceFormValues>(modal?.mode === "edit" ? invoiceToFormValues(modal.invoice) : emptyInvoiceForm);
+  const isPluggyManaged = Boolean(modal.invoice?.pluggy_statement);
   function applySuggestedDates(nextCardId: string, nextReferenceMonth: string) {
     const card = cards.find((item) => item.id === nextCardId);
     if (!card || !nextReferenceMonth || !card.closing_day || !card.due_day) {
@@ -610,6 +620,8 @@ function InvoiceModal({ modal, cards, saving, onClose, onSubmit }: { modal: Extr
     }
   }
   return <Modal title={modal?.mode === "edit" ? "Editar fatura" : "Nova fatura"} onClose={onClose}><form className="grid gap-4 md:grid-cols-2" onSubmit={(e) => { e.preventDefault(); onSubmit(values); }}>
+    {isPluggyManaged && <p className="text-sm text-ink-600 md:col-span-2">Os dados bancários desta fatura são atualizados pela conciliação do Meu Pluggy.</p>}
+    <fieldset className="contents" disabled={isPluggyManaged}>
     <FieldShell label="Cartão"><select required className={inputClassName} value={values.credit_card_id} onChange={(e) => applySuggestedDates(e.target.value, values.reference_month)}><option value="">Selecione</option>{cards.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></FieldShell>
     <FieldShell label="Mês de referência"><input required type="month" className={inputClassName} value={values.reference_month.slice(0, 7)} onChange={(e) => applySuggestedDates(values.credit_card_id, `${e.target.value}-01`)} /></FieldShell>
     <FieldShell label="Fechamento"><input type="date" className={inputClassName} value={values.closing_date} onChange={(e) => setValues({ ...values, closing_date: e.target.value })} /></FieldShell>
@@ -617,6 +629,7 @@ function InvoiceModal({ modal, cards, saving, onClose, onSubmit }: { modal: Extr
     <FieldShell label="Valor total"><input type="number" min="0" step="0.01" className={inputClassName} value={values.total_amount} onChange={(e) => setValues({ ...values, total_amount: e.target.value })} /></FieldShell>
     <FieldShell label="Valor pago"><input type="number" min="0" step="0.01" className={inputClassName} value={values.paid_amount} onChange={(e) => setValues({ ...values, paid_amount: e.target.value })} /></FieldShell>
     <FieldShell label="Status"><select className={inputClassName} value={values.status} onChange={(e) => setValues({ ...values, status: e.target.value as InvoicePaymentStatus })}>{invoiceStatusOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select></FieldShell>
+    </fieldset>
     <div className="md:col-span-2"><FieldShell label="Notas"><textarea rows={3} className={inputClassName} value={values.notes} onChange={(e) => setValues({ ...values, notes: e.target.value })} /></FieldShell></div>
     <div className="flex justify-end gap-2 md:col-span-2"><ActionButton type="button" variant="secondary" onClick={onClose}>Cancelar</ActionButton><ActionButton type="submit" disabled={saving}>{saving ? "Salvando..." : "Salvar"}</ActionButton></div>
   </form></Modal>;

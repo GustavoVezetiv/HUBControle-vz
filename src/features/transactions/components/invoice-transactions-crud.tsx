@@ -15,7 +15,10 @@ import { formatCurrency, formatDate } from "@/features/shared/format";
 import { optionLabel, ownershipTypeOptions } from "@/features/shared/options";
 import { getQuickTableEditPreference } from "@/features/shared/quick-edit";
 import type { FeedbackState } from "@/features/shared/types";
-import { clearViewPreference, loadViewPreference, preferenceText, saveViewPreference } from "@/features/shared/view-preferences";
+import { clearViewPreference, loadViewPreference, preferenceRecord, preferenceText, saveViewPreference } from "@/features/shared/view-preferences";
+import { AmountFilterInput } from "@/features/shared/amount-filter-fields";
+import { emptyAmountFilter, getAmountRange, matchesAmount, type AmountFilterFields } from "@/features/shared/amount-filter";
+import { paginatedRows } from "@/features/shared/paginated-rows";
 import {
   createExpectedReimbursementForTransaction,
   createTransaction,
@@ -48,6 +51,7 @@ type TransactionsViewPreference = {
   ownershipFilter?: string;
   reimbursableFilter?: string;
   installmentFilter?: string;
+  amountFilter?: AmountFilterFields;
 };
 
 const transactionsDefaultViewPreference: Required<TransactionsViewPreference> = {
@@ -57,6 +61,7 @@ const transactionsDefaultViewPreference: Required<TransactionsViewPreference> = 
   ownershipFilter: "all",
   reimbursableFilter: "all",
   installmentFilter: "all",
+  amountFilter: emptyAmountFilter,
 };
 
 export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
@@ -73,6 +78,7 @@ export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
   const [ownershipFilter, setOwnershipFilter] = useState("all");
   const [reimbursableFilter, setReimbursableFilter] = useState("all");
   const [installmentFilter, setInstallmentFilter] = useState("all");
+  const [amountFilter, setAmountFilter] = useState(emptyAmountFilter);
   const [userId, setUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -90,6 +96,7 @@ export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
   const cardName = cards.find((card) => card.id === invoice?.credit_card_id)?.name ?? "Cartão";
   const filteredTransactions = useMemo(() => {
     const needle = search.trim().toLowerCase();
+    const amountRange = getAmountRange(amountFilter);
 
     return transactions.filter((transaction) => {
       const isInstallment = Boolean(transaction.installment_number && transaction.installment_total);
@@ -100,10 +107,11 @@ export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
         (personFilter === "all" || transaction.person_id === personFilter) &&
         (ownershipFilter === "all" || transaction.ownership_type === ownershipFilter) &&
         (reimbursableFilter === "all" || String(transaction.is_reimbursable) === reimbursableFilter) &&
-        (installmentFilter === "all" || String(isInstallment) === installmentFilter)
+        (installmentFilter === "all" || String(isInstallment) === installmentFilter) &&
+        matchesAmount(transaction.amount, amountRange)
       );
     });
-  }, [categoryFilter, installmentFilter, ownershipFilter, personFilter, reimbursableFilter, search, transactions]);
+  }, [amountFilter, categoryFilter, installmentFilter, ownershipFilter, personFilter, reimbursableFilter, search, transactions]);
   const summary = useMemo(
     () => (invoice ? calculateInvoiceSummary(invoice, filteredTransactions, reimbursements) : null),
     [filteredTransactions, invoice, reimbursements],
@@ -124,12 +132,12 @@ export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
       await Promise.all([
         client.from("credit_card_invoices").select("*").eq("id", invoiceId).single(),
         client.from("credit_cards").select("id,name,issuer,closing_day,due_day").order("name", { ascending: true }),
-        client
+        paginatedRows((from, to) => client
           .from("credit_card_transactions")
-          .select("*")
+          .select("*", { count: "exact" })
           .eq("invoice_id", invoiceId)
           .is("archived_at", null)
-          .order("transaction_date", { ascending: false }),
+          .order("transaction_date", { ascending: false }).order("id").range(from, to)),
         client.from("reimbursements").select("*").eq("credit_card_invoice_id", invoiceId).is("archived_at", null),
         listTransactionSupportData(client),
         getQuickTableEditPreference(client, auth.user.id),
@@ -165,6 +173,7 @@ export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
     setOwnershipFilter(preferenceText(preference.ownershipFilter, "all"));
     setReimbursableFilter(preferenceText(preference.reimbursableFilter, "all"));
     setInstallmentFilter(preferenceText(preference.installmentFilter, "all"));
+    setAmountFilter({ ...emptyAmountFilter, ...preferenceRecord(preference.amountFilter, emptyAmountFilter) });
   }, [userId]);
 
   function handleSaveViewPreference() {
@@ -175,6 +184,7 @@ export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
       ownershipFilter,
       reimbursableFilter,
       installmentFilter,
+      amountFilter,
     });
     setFeedback({
       type: saved ? "success" : "error",
@@ -195,6 +205,7 @@ export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
     setOwnershipFilter(transactionsDefaultViewPreference.ownershipFilter);
     setReimbursableFilter(transactionsDefaultViewPreference.reimbursableFilter);
     setInstallmentFilter(transactionsDefaultViewPreference.installmentFilter);
+    setAmountFilter(emptyAmountFilter);
   }
 
   async function handleSubmit(values: TransactionFormValues) {
@@ -463,6 +474,7 @@ export function InvoiceTransactionsCrud({ invoiceId }: { invoiceId: string }) {
             <option value="false">Não</option>
           </select>
         </div>
+        <div className="mt-3"><AmountFilterInput value={amountFilter} onChange={setAmountFilter} /></div>
         <div className="mt-4">
           <ViewPreferenceActions onSave={handleSaveViewPreference} onRestore={handleRestoreViewPreference} onClearFilters={handleClearFilters} />
         </div>

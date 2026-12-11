@@ -19,6 +19,8 @@ import {
   RotateCw,
 } from "lucide-react";
 import { ActionButton, inputClassName } from "@/features/shared/crud-ui";
+import { AmountFilterInput } from "@/features/shared/amount-filter-fields";
+import { emptyAmountFilter, getAmountRange, matchesAmount } from "@/features/shared/amount-filter";
 import {
   inboxSummary,
   movementDisposition,
@@ -42,6 +44,7 @@ import {
   readImportJson,
 } from "@/features/imports/http-response";
 import { normalizeDescription } from "@/features/imports/reconciliation";
+import { bankSearchText } from "../bank-metadata";
 
 const today = () =>
   new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Cuiaba" }).format(new Date());
@@ -119,6 +122,8 @@ export function FinancialInbox({
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState("");
   const [filter, setFilter] = useState("");
+  const [amountFilter, setAmountFilter] = useState(emptyAmountFilter);
+  const [personFilter, setPersonFilter] = useState("");
   const [mobileFilters, setMobileFilters] = useState(false);
   const [page, setPage] = useState(0);
   const { topRef, bottomRef, changePage } = usePaginationScroll(page);
@@ -399,6 +404,8 @@ export function FinancialInbox({
     setSearch("");
     setKind("");
     setFilter("");
+    setAmountFilter(emptyAmountFilter);
+    setPersonFilter("");
     setFlow("");
     setAllQueues(false);
     setStart(initialStart());
@@ -420,11 +427,14 @@ export function FinancialInbox({
   }
   const categoryNames = new Map(data?.categories.map((item) => [item.id, item.name]));
   const searchText = normalizeDescription(search);
+  const amountRange = getAmountRange(amountFilter);
   const hasFilters = Boolean(
     bank ||
     searchText ||
     kind ||
     filter ||
+    personFilter ||
+    Object.values(amountFilter).some(Boolean) ||
     flow ||
     allQueues ||
     start !== initialStart() ||
@@ -434,6 +444,8 @@ export function FinancialInbox({
   const scoped = (data?.movements ?? []).filter(
     (row) =>
       (!bank || row.institutionId === bank) &&
+      (!personFilter || row.personId === personFilter || row.groupPersonIds?.includes(personFilter)) &&
+      matchesAmount(row.currency === "BRL" ? row.amount : null, amountRange) &&
       (!row.date || ((!start || row.date >= start) && (!end || row.date <= end))),
   );
   const counts = inboxSummary(scoped);
@@ -476,7 +488,7 @@ export function FinancialInbox({
                       ? disposition.section === "pending"
                       : !row.selectedCategoryId || !row.selectedOwnership)) &&
       normalizeDescription(
-        `${row.description} ${row.merchant?.name ?? ""} ${row.merchantMetadata?.original ?? ""} ${row.bank} ${row.account} ${row.category} ${categoryNames.get(row.selectedCategoryId ?? "") ?? ""} ${row.historical.flatMap((reference) => [reference.category, ...reference.tags]).join(" ")}`,
+        `${row.description} ${bankSearchText(row.bankMetadata)} ${row.merchant?.name ?? ""} ${row.merchantMetadata?.original ?? ""} ${row.bank} ${row.account} ${row.category} ${categoryNames.get(row.selectedCategoryId ?? "") ?? ""} ${row.historical.flatMap((reference) => [reference.category, ...reference.tags]).join(" ")}`,
       ).includes(searchText)
     );
   });
@@ -830,7 +842,7 @@ export function FinancialInbox({
                   <input
                     className={`${inputClassName} pl-9`}
                     value={search}
-                    placeholder="Buscar descrição, categoria ou tag"
+                    placeholder="Buscar remetente, destinatário ou descrição"
                     onChange={(event) => {
                       setSearch(event.target.value);
                       setPage(0);
@@ -879,6 +891,7 @@ export function FinancialInbox({
                     <option value="expense">Compras / despesas</option>
                     <option value="income">Receitas / créditos</option>
                     <option value="invoice_payment">Pagamentos de fatura</option>
+                    <option value="card_bill_component">Saldos e encargos de fatura</option>
                     <option value="card_credit">Créditos / estornos de cartão</option>
                     <option value="unknown">Não identificados</option>
                   </select>
@@ -924,7 +937,23 @@ export function FinancialInbox({
                     )}
                   </select>
                 </label>
+                {mobileFilters && data?.people?.length ? (
+                  <label className="order-6">
+                    <span className="sr-only">Pessoa do lançamento vinculado</span>
+                    <select className={inputClassName} value={personFilter} onChange={(event) => {
+                      setPersonFilter(event.target.value);
+                      setPage(0);
+                    }}>
+                      <option value="">Todas as pessoas vinculadas</option>
+                      {data.people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+                    </select>
+                  </label>
+                ) : null}
               </div>
+              {mobileFilters ? <div className="mb-4"><AmountFilterInput value={amountFilter} onChange={(change) => {
+                setAmountFilter(change);
+                setPage(0);
+              }} /></div> : null}
               <div
                 className={`mb-4 flex-wrap items-end gap-3 ${mobileFilters ? "flex" : "hidden"}`}
               >

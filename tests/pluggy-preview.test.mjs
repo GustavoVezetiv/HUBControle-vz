@@ -55,8 +55,201 @@ function harness(overrides = {}, env = {}, globals = {}) {
 const load = harness();
 const { createPluggyReader } = load("src/features/pluggy/client.ts");
 const { buildPluggyPreview } = load("src/features/pluggy/preview.ts");
+const { bankEvidence, bankSearchText, recoverBankEvidence, suggestBankTransfers } = load("src/features/pluggy/bank-metadata.ts");
+const { buildPluggyInvoicePreview } = load("src/features/pluggy/invoice-reconciliation.ts");
 const { indexMerchantHistory, merchantEvidence, merchantMetadata, normalizeMerchant, recognizeMerchant, validCnpj } =
   load("src/features/pluggy/merchants.ts");
+
+test("bank metadata uses documented payer and receiver fields without serializing full identifiers", () => {
+  const reference = "E1823612020261103EXEMPLO";
+  const raw = {
+    descriptionRaw: "PIX com CPF 123.456.789-00",
+    operationType: "PIX", operationTypeAdditionalInfo: "Pix recebido", providerCode: "cod-001", providerId: "provider-42",
+    balance: 0, amountInAccountCurrency: 0, order: 0,
+    paymentData: {
+      paymentMethod: "PIX", referenceNumber: reference, receiverReferenceId: "pedido-42",
+      payer: { name: "João Exemplo", documentNumber: { type: "CPF", value: "123.456.789-00" }, accountNumber: "770001-2", branchNumber: "0415", routingNumber: "260" },
+      receiver: { name: "Maria Exemplo", documentNumber: { type: "CNPJ", value: "22.222.222/0001-22" }, routingNumberISPB: "00360305" },
+      boletoMetadata: { baseAmount: 100, discountAmount: 0, interestAmount: 1, digitableLine: "123456789123456789123456789123456789123456789" },
+    },
+    creditCardMetadata: { cardNumber: "4321", paymentType: "A_PRAZO", billPostDate: "2026-11-04" },
+  };
+  const { metadata, transfer } = bankEvidence(raw);
+  assert.equal(transfer, true);
+  assert.equal(metadata.paymentCoverage, "both_parties");
+  assert.equal(metadata.payer.institution, "Nubank");
+  assert.equal(metadata.receiver.institution, "Caixa");
+  assert.equal(metadata.payer.documentMasked, "••••00");
+  assert.equal(metadata.receiver.documentMasked, "••••22");
+  assert.equal(metadata.payer.accountMasked, "••••0012");
+  assert.equal(metadata.payer.branchMasked, "••••15");
+  assert.equal(metadata.referenceNumber, reference);
+  assert.equal(metadata.amountInAccountCurrency, 0);
+  assert.equal(metadata.boleto.discountAmount, 0);
+  assert.equal(metadata.card.numberMasked, "••••4321");
+  assert.match(bankSearchText(metadata), /João Exemplo.*Maria Exemplo/);
+  assert.doesNotMatch(JSON.stringify(metadata), /123\.456\.789|22\.222\.222|770001|0415|123456789123456789/);
+});
+
+test("absence, empty container, method only and the Nubank receiver-document-only shape are distinct", () => {
+  assert.equal(bankEvidence({}).metadata.paymentCoverage, "absent");
+  assert.equal(bankEvidence({ paymentData: { paymentMethod: null, payer: {} } }).metadata.paymentCoverage, "empty");
+  assert.equal(bankEvidence({ paymentData: { paymentMethod: "PIX" } }).metadata.paymentCoverage, "payment_only");
+  const partial = bankEvidence({ operationType: "OUTROS", paymentData: {
+    paymentMethod: "OTHER", receiver: { documentNumber: { type: "CPF", value: "***.321.***-**" } },
+  } });
+  assert.equal(partial.transfer, false);
+  assert.equal(partial.metadata.paymentCoverage, "one_party");
+  assert.equal(partial.metadata.payer, null);
+  assert.equal(partial.metadata.receiver.name, null);
+  assert.equal(partial.metadata.receiver.documentType, "CPF");
+});
+
+test("recovery fills gaps for the exact source and preserves original staged fields and contradictory parties", () => {
+  const current = { id: "id", accountId: "acct", amount: 102, date: "2026-11-03",
+    paymentData: { paymentMethod: "PIX", receiver: { name: "Novo Nome" } }, creditCardMetadata: { billId: "current" } };
+  const older = { ...current, amount: 1, date: "2026-11-01", descriptionRaw: "Original",
+    paymentData: { paymentMethod: "PIX", payer: { name: "Remetente " }, receiver: { name: "Outro Nome", routingNumber: "260" } },
+    creditCardMetadata: { billId: "old" } };
+  const got = recoverBankEvidence(current, { ...older, id: "unrelated", descriptionRaw: "Wrong" }, older);
+  assert.equal(got.recovered, true);
+  assert.equal(got.raw.amount, current.amount);
+  assert.equal(got.raw.date, current.date);
+  assert.equal(got.raw.creditCardMetadata.billId, "current");
+  assert.equal(got.raw.descriptionRaw, "Original");
+  assert.equal(got.raw.paymentData.receiver.routingNumber, undefined);
+  assert.equal(bankEvidence(got.raw).metadata.payer.name, "Remetente");
+  assert.equal(current.paymentData.payer, undefined);
+});
+
+test("cross-bank suggestions require reciprocal direction, evidence and cents, and report ambiguity", () => {
+  const first = { sourceKey: "debit", institutionId: "xp", accountId: "one", date: "2026-11-03", amount: -400,
+    currency: "BRL", direction: "DEBIT", bankStatus: "POSTED", explicitTransfer: true, accountType: "BANK", sameHolder: false };
+  const second = { ...first, sourceKey: "credit", institutionId: "nubank", accountId: "two", amount: 400, direction: "CREDIT" };
+  const duplicate = { ...second, sourceKey: "other-credit", accountId: "three" };
+  const pending = { ...duplicate, sourceKey: "pending", bankStatus: "PENDING" };
+  const metadata = bankEvidence({ paymentData: { paymentMethod: "PIX", referenceNumber: "exact-ref" } });
+  const scores = new Map([["debit", metadata], ["credit", metadata], ["pending", metadata]]);
+  assert.equal(suggestBankTransfers([first, second, duplicate, pending], scores).get("debit").matches[0].confidence, "alta");
+  assert.equal(suggestBankTransfers([first, duplicate], scores).get("debit").matches.length, 0);
+  scores.set("other-credit", metadata);
+  const ambiguous = suggestBankTransfers([first, second, duplicate], scores).get("debit");
+  assert.equal(ambiguous.ambiguous, true);
+  assert.equal(ambiguous.possibleOwnTransfer, false);
+  assert.equal(ambiguous.matches.length, 2);
+  assert.equal(suggestBankTransfers([first, second, duplicate], scores).get("credit").ambiguous, true);
+});
+
+test("MCP lists and details matching counterparties with the same masked metadata and owner restriction", async () => {
+  const owner = "11111111-1111-4111-8111-111111111111";
+  const raw = {
+    institution: "nubank", id: "tx", accountId: "acct", date: "2026-11-03", type: "CREDIT",
+    amount: 1127.63, currencyCode: "BRL", status: "PENDING", description: "Crédito",
+    paymentData: { payer: { name: "Álvaro Teste", documentNumber: { type: "CPF", value: "111.222.333-44" } },
+      receiver: { name: "Maria Teste" } },
+  };
+  const snapshot = { ownerId: owner, institution: "nubank", itemId: "item", complete: true,
+    period: { start: "2026-11-01", end: "2026-11-30" },
+    accounts: [{ id: raw.accountId, type: "BANK" }], bills: [], transactions: [raw] };
+  const row = buildPluggyPreview(snapshot, { ownerId: owner, invoices: [], categories: [], cards: [], movements: [],
+    people: [{ id: "person", name: "Alvaro Teste" }] }, null).movements[0];
+  const dashboard = { movements: [{ ...row, institutionId: "nubank", bank: "Nubank",
+    classification: {}, review: { state: "pending", reviewed: false } }] };
+  const tools = harness({
+    "./admin": {},
+    "../pluggy/service": { pluggyDashboard: async () => dashboard },
+  }, { PLUGGY_HUB_USER_ID: owner })("src/features/mcp/import-tools.ts");
+  const context = { client: {}, userId: owner };
+  for (const search of ["alvaro teste", "maria teste"]) {
+    const list = await tools.runImportRead("hub_list_import_movements", {
+      source: "pluggy", search, institution: "nubank", amountCents: 112763, offset: 0, limit: 1,
+    }, context);
+    assert.equal(list.total, 1);
+    assert.equal(list.items[0].suggestedPerson.id, "person");
+    assert.equal(list.items[0].personId, null);
+    assert.equal(list.items[0].bankMetadata.payer.documentMasked, "••••44");
+  }
+  const detail = await tools.runImportRead("hub_get_import_movement", { sourceKey: row.sourceKey }, context);
+  assert.equal(detail.bankMetadata.receiver.name, "Maria Teste");
+  assert.doesNotMatch(JSON.stringify(detail), /111\.222\.333/);
+  await assert.rejects(tools.runImportRead("hub_get_import_movement", { sourceKey: row.sourceKey },
+    { client: {}, userId: "other" }), /indisponível/);
+});
+
+test("card invoice preview reproduces the XP reference and separates carried balance, charges, and purchases", () => {
+  const payment = (id, paymentDate, amount) => ({ id, paymentDate, amount, currencyCode: "BRL", valueType: "FULL_PAYMENT" });
+  const charge = (id, type, amount, additionalInfo) => ({ id, type, amount, additionalInfo, currencyCode: "BRL" });
+  const movement = (id, description, amount) => ({ id, accountId: "card", creditCardMetadata: { billId: "nov" }, currencyCode: "BRL", status: "POSTED", type: amount < 0 ? "CREDIT" : "DEBIT", description, amount });
+  const firstPayment = payment("oct-payment", "2026-10-09", 17471);
+  const secondPayment = payment("nov-payment", "2026-11-10", 13188.7);
+  const snapshot = {
+    institution: "xp", itemId: "item", fetchedAt: "2026-11-25T12:00:00Z",
+    accounts: [{ id: "card", type: "CREDIT", name: "XP", creditData: { balanceDueDate: "2026-12-10" }, balance: 29519.3 }],
+    bills: [
+      { accountId: "card", raw: { id: "oct", dueDate: "2026-10-10", totalAmount: 21975.73, totalAmountCurrencyCode: "BRL", payments: [firstPayment] } },
+      { accountId: "card", raw: { id: "nov", dueDate: "2026-11-10", billClosingDate: "2026-11-03T00:00:00", totalAmount: 27971.82, totalAmountCurrencyCode: "BRL", payments: [firstPayment, secondPayment], financeCharges: [
+        charge("carry", "OTHER", 4504.73, "Saldo em atraso"),
+        charge("refinance", "OTHER", 604.67, "Encargos de refinanciamento"),
+        charge("iof", "IOF", 28.57),
+        charge("summary-interest", "OTHER", 900, "Juros de dívida encerrada"),
+      ] } },
+    ],
+    transactions: [movement("a", "Mercado", 140), movement("b", "Pagamento da fatura", -17471), movement("c", "IOF", 28.57), movement("d", "Encargos de refinanciamento", 604.67), movement("e", "Juros rotativo", 29)],
+    invoiceContext: [movement("a", "Mercado", 140), movement("f", "Compra em janela anterior", 50), movement("g", "Parcelamento de fatura", 1200)],
+  };
+  const hubCard = { id: "local", name: "XP", issuer: null, is_active: true, due_day: 5, last_four_digits: null };
+  const official = { id: "official", credit_card_id: hubCard.id, due_date: "2026-11-10", reference_month: "2026-11-01", status: "paid", total_amount: 27800, paid_amount: 27800 };
+  const preview = buildPluggyInvoicePreview(snapshot, [hubCard], [official], "2026-11-25");
+  const [october, november, december] = preview;
+  assert.deepEqual([october.totalCents, october.paidCents, october.outstandingCents], [2197573, 1747100, 450473]);
+  assert.deepEqual([november.totalCents, november.paidCents, november.outstandingCents], [2797182, 1318870, 1478312]);
+  assert.deepEqual([november.priorOutstandingCents, november.previousBalanceCents, november.financedBalanceCents], [450473, 450473, 120000]);
+  assert.deepEqual([november.purchasesCents, november.feeCents, november.iofCents, november.interestCents], [19000, 60467, 2857, 2900]);
+  assert.equal(november.match.state, "settled");
+  assert.equal(november.match.totalCents, 2780000);
+  assert.ok(november.alerts.some((alert) => /revisão histórica/.test(alert)));
+  assert.equal(official.total_amount, 27800);
+  assert.equal(december.sourceStatus, "provisional");
+  assert.equal(december.totalCents, null);
+  assert.equal(december.priorOutstandingCents, 1478312);
+  assert.equal(december.outstandingCents, null);
+  assert.equal(JSON.stringify(preview), JSON.stringify(buildPluggyInvoicePreview(snapshot, [hubCard], [official], "2026-11-25")));
+});
+
+test("an open cycle refresh replaces its provisional row and ambiguous payments remain separate", () => {
+  const buildBill = (id, dueDate, amount, payments) => ({ accountId: "card", raw: { id, dueDate, totalAmount: amount, totalAmountCurrencyCode: "BRL", payments } });
+  const snapshot = {
+    institution: "nubank", itemId: "item", fetchedAt: "2026-11-22T12:00:00Z", transactions: [],
+    accounts: [{ id: "card", type: "CREDIT", creditData: { balanceDueDate: "2026-12-10" } }],
+    bills: [buildBill("nov", "2026-11-10", 600, [])],
+  };
+  const payment = (id, paymentDate, amount) => ({ id, paymentDate, amount, currencyCode: "BRL" });
+  assert.equal(buildPluggyInvoicePreview(snapshot, [], [], "2026-11-22")[1].sourceStatus, "provisional");
+  snapshot.bills.push(buildBill("dec", "2026-12-10", 950, [payment("previous", "2026-11-10", 500), payment("late", "2026-12-27", 200)]));
+  snapshot.bills.push({ ...buildBill("dec", "2026-12-10", 1000, [payment("previous", "2026-11-10", 500), payment("late", "2026-12-27", 200)]), observedAt: "2026-11-23T15:00:00Z" });
+  const [november, december] = buildPluggyInvoicePreview(snapshot, [], [], "2026-11-22");
+  assert.equal(november.paidCents, 50000);
+  assert.equal(december.sourceStatus, "reported");
+  assert.equal(december.totalCents, 100000);
+  assert.equal(december.paidCents, null);
+  assert.equal(december.unassignedPayments.length, 1);
+  assert.equal(december.unassignedPayments[0].amountCents, 20000);
+});
+
+test("equal payments with distinct external IDs across statements require explicit review", () => {
+  const snapshot = {
+    institution: "xp", itemId: "item", fetchedAt: "2026-11-25T12:00:00Z", transactions: [],
+    accounts: [{ id: "card", type: "CREDIT" }],
+    bills: ["2026-10-10", "2026-11-10"].map((dueDate, index) => ({ accountId: "card", raw: {
+      id: `bill-${index}`, dueDate, totalAmount: 250, totalAmountCurrencyCode: "BRL",
+      payments: [{ id: `duplicate-${index}`, amount: 120, paymentDate: "2026-10-10", currencyCode: "BRL" }],
+    } })),
+  };
+  const [october, november] = buildPluggyInvoicePreview(snapshot, [], [], "2026-11-25");
+  assert.equal(october.paidCents, null);
+  assert.equal(november.paidCents, null);
+  assert.equal(october.unassignedPayments.length + november.unassignedPayments.length, 2);
+});
 
 test("merchant learning matches a confirmed description ten months later, across banks and amounts", () => {
   const first = merchantMetadata({ descriptionRaw: "LJ RÉNNER 0182", amount: -189.90, date: "2026-11-20" }, "nubank");
@@ -954,6 +1147,76 @@ test("bill pagination preserves original payment IDs and every page", async () =
   assert.equal(api.calls.filter((call) => call.url.pathname === "/bills").length, 2);
 });
 
+test("card synchronization includes the two recent closing cycles without staging earlier movements", async () => {
+  const selection = { start: "2026-10-11", end: "2026-11-25" };
+  const olderBill = "44444444-4444-4444-8444-444444444444";
+  const bills = [
+    { id: tx, billClosingDate: "2026-11-03T00:00:00", dueDate: "2026-11-10" },
+    { id: tx2, billClosingDate: "2026-10-01", dueDate: "2026-10-10" },
+    { id: olderBill, billClosingDate: "2026-09-03", dueDate: "2026-09-10" },
+  ];
+  const earlier = {
+    ...movement(tx, card),
+    date: "2026-09-03T00:00:00.000Z",
+    creditCardMetadata: { billId: tx2 },
+  };
+  const recent = {
+    ...movement(tx2, card),
+    date: "2026-10-25T00:00:00.000Z",
+    creditCardMetadata: { billId: tx },
+  };
+  const next = `?accountId=${card}&after=cursor&dateFrom=2026-09-03&dateTo=2026-11-25`;
+  const api = transport({
+    "/bills": (url) => {
+      assert.equal(url.searchParams.get("accountId"), card);
+      return Response.json(paged(bills));
+    },
+    "/v2/transactions": (url) => {
+      const bankAccount = url.searchParams.get("accountId") === bank;
+      assert.equal(url.searchParams.get("dateFrom"), bankAccount ? selection.start : "2026-09-03");
+      assert.equal(url.searchParams.get("dateTo"), selection.end);
+      if (bankAccount)
+        return Response.json({ results: [{ ...movement(), date: "2026-10-15" }], next: null });
+      return Response.json(url.searchParams.get("after")
+        ? { results: [recent], next: null }
+        : { results: [earlier], next });
+    },
+  });
+
+  const snapshot = await createPluggyReader(config, api.fetch).sync(selection);
+  assert.deepEqual(snapshot.period, selection);
+  assert.equal(snapshot.invoiceContext.length, 1);
+  assert.equal(snapshot.invoiceContext[0].creditCardMetadata.billId, tx2);
+  assert.equal(snapshot.transactions.length, 2);
+  const preview = buildPluggyPreview(snapshot, refs, null);
+  assert.equal(preview.bills[0].closingDate, "2026-11-03");
+  assert.equal(preview.movements.some((row) => row.accountId === card && row.id === tx), false);
+  assert.equal(api.calls.filter((call) => call.url.pathname === "/bills").length, 1);
+  assert.equal(api.calls.filter((call) => call.url.pathname === "/v2/transactions").length, 3);
+});
+
+test("automatic statement context does not query more than 120 days or narrow a wider request", async () => {
+  const selection = { start: "2026-10-11", end: "2026-11-25" };
+  const bills = [
+    { id: tx, billClosingDate: "2026-11-03" },
+    { id: tx2, billClosingDate: "2026-02-01" },
+    { id: "44444444-4444-4444-8444-444444444444", billClosingDate: "2026-01-01" },
+  ];
+  function api() {
+    return transport({
+      "/accounts": () => Response.json(paged([accounts[1]])),
+      "/bills": () => Response.json(paged(bills)),
+      "/v2/transactions": () => Response.json({ results: [], next: null }),
+    });
+  }
+  const defaultReader = api();
+  await createPluggyReader(config, defaultReader.fetch).sync(selection);
+  assert.equal(defaultReader.calls.at(-1).url.searchParams.get("dateFrom"), "2026-07-29");
+  const widerReader = api();
+  await createPluggyReader(config, widerReader.fetch).sync({ ...selection, start: "2026-04-01" });
+  assert.equal(widerReader.calls.at(-1).url.searchParams.get("dateFrom"), "2026-04-01");
+});
+
 test("one rejected API key is renewed once and successful reads resume", async () => {
   let requests = 0;
   const api = transport({
@@ -1327,6 +1590,7 @@ test("dashboard API checks owner/CSRF, refuses arbitrary items and requires expl
         }),
       },
       "@/features/pluggy/service": {
+        publicPluggyDashboard: dashboard => dashboard,
         pluggyDashboard: async () => {
           calls.dashboard++;
           return fixture;
@@ -1478,9 +1742,13 @@ test("optional daily endpoint denies missing/invalid secrets and isolates failur
 
 test("accumulated backups retain overlapping history and do not regress a newer provider version", async () => {
   const first = await createPluggyReader(config, transport().fetch).sync(period);
+  first.fetchedAt = "2026-10-22T12:00:00Z";
   first.transactions[0].updatedAt = "2026-10-23T12:00:00Z";
+  first.invoiceContext = [{ ...movement("99999999-9999-4999-8999-999999999999"), accountId: card }];
   const second = structuredClone(first);
+  second.fetchedAt = "2026-10-23T12:00:00Z";
   second.accounts = [first.accounts[0]];
+  second.invoiceContext = [];
   second.transactions = [
     { ...first.transactions[0], amount: -99, updatedAt: "2026-10-22T12:00:00Z" },
     movement("77777777-7777-4777-8777-777777777777"),
@@ -1506,8 +1774,46 @@ test("accumulated backups retain overlapping history and do not regress a newer 
   assert.equal(result.snapshot.transactions.find((row) => row.id === tx).amount, -12);
   assert.equal(result.snapshot.accounts.length, 2);
   assert.equal(result.snapshot.previousAccountIds[0], card);
+  assert.equal(result.snapshot.bills.length, first.bills.length);
+  assert.equal(result.snapshot.bills[0].observedAt, first.fetchedAt);
+  assert.equal(result.snapshot.invoiceContext.length, 1);
   assert.equal(result.latestPeriod.end, period.end);
   assert.equal(await accumulatedPluggyBackup(bank, itemId), null);
+});
+
+test("card invoice preview API checks the owner before private reads and never enables writes", async () => {
+  let signedIn = bank;
+  let backupReads = 0;
+  const queries = [];
+  const route = harness({
+    "@/lib/supabase/server": { createClient: async () => ({
+      auth: { getUser: async () => ({ data: { user: { id: signedIn } }, error: null }) },
+      from: (table) => ({ select: () => ({ eq: (column, id) => {
+        assert.equal(column, "user_id");
+        assert.equal(id, owner);
+        queries.push(table);
+        const order = () => ({ range: async () => ({ data: [], count: 0, error: null }) });
+        return { is: () => ({ order }), order };
+      } }) }),
+    }) },
+    "./backup": { accumulatedPluggyBackups: async (userId, itemIds) => {
+      backupReads++;
+      assert.equal(userId, owner);
+      assert.equal(itemIds[0], itemId);
+      return new Map();
+    } },
+    "./service": { pluggyToday: () => "2026-11-25" },
+  }, { PLUGGY_HUB_USER_ID: owner, PLUGGY_XP_ITEM_ID: itemId })("src/app/api/pluggy/invoices/route.ts");
+  assert.equal(route.POST, undefined);
+  assert.equal((await route.GET()).status, 401);
+  assert.equal(backupReads, 0);
+  signedIn = owner;
+  const response = await route.GET();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await response.json(), { configured: true, invoices: [] });
+  assert.equal(backupReads, 1);
+  assert.deepEqual(queries.sort(), ["credit_card_invoices", "credit_cards"]);
 });
 
 test("five banks share one history scan, bounded downloads and strict owner isolation", async () => {
@@ -1723,6 +2029,7 @@ test("authenticated sync streams real progress and a final dashboard; foreign se
   const route = harness({
     "@/lib/supabase/server": { createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: signedIn } }, error: null }) } }) },
     "@/features/pluggy/service": {
+      publicPluggyDashboard: dashboard => dashboard,
       syncPluggyBank: async (_id, _period, _due, emit) => { syncs++; emit({ phase: "transactions", message: "Página recebida", percent: 30 }); if (fails) throw new Error("PRIVATE_PROVIDER_BODY"); },
       pluggyDashboard: async () => fixture,
       pluggyMessage: () => "Consulta interrompida; backup preservado.",
@@ -1779,4 +2086,72 @@ test("malformed sync streams fail clearly and release the reader without a fake 
     assert.equal(response.body.locked, false);
     assert.equal(progress.length, 0);
   }
+});
+
+test("partial payments and card statement components stay outside ordinary purchases and rules", async () => {
+  const snapshot = await createPluggyReader(config, transport().fetch).sync(period);
+  const purchase = { ...movement(tx, card, 12, "DEBIT"), operationType: "PAGAMENTO",
+    creditCardMetadata: { billForecastDate: "2026-10" } };
+  const specimens = [
+    [purchase, "purchase", "expense"],
+    [{ ...purchase, operationType: "OUTROS", description: "Saldo da fatura anterior" }, "previous_balance", "card_bill_component"],
+    [{ ...purchase, operationType: "OPERACOES_CREDITO_CONTRATADAS_CARTAO", creditCardMetadata: { otherCreditsType: "REVOLVING_CREDIT" } }, "financed_balance", "card_bill_component"],
+    [{ ...purchase, operationType: "OUTROS", operationTypeAdditionalInfo: "Juros de mora" }, "interest", "card_bill_component"],
+    [{ ...purchase, operationType: "TARIFA", descriptionRaw: "IOF do rotativo" }, "iof", "card_bill_component"],
+    [{ ...purchase, operationType: "TARIFA", creditCardMetadata: { feeType: "ANNUAL_FEE" } }, "fee", "card_bill_component"],
+    [{ ...purchase, operationType: "pagamento-fatura", type: "CREDIT", amount: -80 }, "payment", "invoice_payment"],
+    [{ ...purchase, operationType: null, description: "Pagamento recebido", type: "CREDIT", amount: -20 }, "payment", "invoice_payment"],
+    [{ ...movement(), operationType: "BOLETO", description: "Pagamento parcial da fatura" }, "payment", "invoice_payment"],
+    [{ ...movement(), operationType: "PIX", description: "Pagamento escola" }, null, "expense"],
+    [{ ...purchase, operationType: "ESTORNO", type: "CREDIT", amount: -12 }, "credit", "card_credit"],
+  ];
+  const { canClassifyMovement } = load("src/features/pluggy/inbox.ts");
+  const { validateReview } = load("src/features/pluggy/reconciliation.ts");
+  const { stageRows } = load("src/features/pluggy/queries.ts");
+  snapshot.transactions = specimens.map(([raw], index) => ({ ...raw, id: `event-${index}` }));
+  const preview = buildPluggyPreview(snapshot, refs, null);
+  const category = { id: "expenses", type: "expense", name: "Compras" };
+  const staged = stageRows(snapshot, preview, [{ id: "rule", pattern: "compra", categoryId: category.id, active: true }], [category]);
+  assert.equal(preview.movements[0].billForecastDate, "2026-10");
+  assert.equal(staged[0].categoryId, category.id);
+  for (const [index, [, component, kind]] of specimens.entries()) {
+    const row = preview.movements[index];
+    assert.equal(row.billComponent, component);
+    assert.equal(row.kind, kind);
+    if (kind === "expense") continue;
+    assert.equal(row.candidates.length, 0);
+    assert.equal(staged[index].categoryId, null);
+    assert.equal(staged[index].pending, true);
+    const review = { state: "new", categoryId: null, ownership: null };
+    assert.equal(canClassifyMovement({ ...row, review }), false);
+    assert.throws(() => validateReview(row, { ...review, state: "reconciled" }, []), /referência/);
+  }
+  const reviewed = { ...preview.movements[1], review: { state: "reconciled", targetId: "existing" } };
+  assert.equal(movementDisposition(reviewed).section, "reconciliation");
+  assert.equal(movementDisposition({ ...reviewed, review: { state: "pending" } }).type, "Saldo anterior");
+});
+
+test("equivalent card purchases across distinct cycles stay visible for review and cannot be linked across cycles", async () => {
+  const snapshot = await createPluggyReader(config, transport().fetch).sync(period);
+  snapshot.transactions = [{ ...movement(tx, card, 12, "DEBIT"), creditCardMetadata: { billId: tx2 } }];
+  snapshot.bills = [{ accountId: card, raw: { id: tx2, dueDate: "2026-09-30" } }];
+  const cardRefs = {
+    ...refs,
+    cards: [{ id: "hub-card", issuer: "Nubank", name: "Cartão de teste" }],
+    invoices: [
+      { id: "same-cycle", credit_card_id: "hub-card", due_date: "2026-09-30", total_amount: 12 },
+      { id: "next-cycle", credit_card_id: "hub-card", due_date: "2026-10-30", total_amount: 12 },
+    ],
+    movements: ["same-cycle", "next-cycle"].map((invoiceId) => ({
+      ...refs.movements[0], id: invoiceId, table: "credit_card_transactions", cardId: "hub-card", invoiceId,
+    })),
+  };
+  const { validateReview } = load("src/features/pluggy/reconciliation.ts");
+  const row = buildPluggyPreview(snapshot, cardRefs, null).movements[0];
+  assert.equal(row.candidates.length, 2);
+  assert.equal(row.candidates.find(({ id }) => id === "next-cycle").invoiceCycleConflict, true);
+  assert.equal(row.candidates.find(({ id }) => id === "same-cycle").linkedTo, "Reembolso");
+  const review = { state: "reconciled", categoryId: null, ownership: null, target: "credit_card_transactions" };
+  assert.throws(() => validateReview(row, { ...review, targetId: "next-cycle" }, []), /Vencimento da fatura divergente/);
+  assert.equal(validateReview(row, { ...review, targetId: "same-cycle" }, []).targetId, "same-cycle");
 });

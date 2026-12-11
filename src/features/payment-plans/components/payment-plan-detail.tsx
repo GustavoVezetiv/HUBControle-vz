@@ -16,6 +16,7 @@ import { optionLabel, paymentDecisionOptions, paymentPlanItemTypeOptions, planIt
 import type { FeedbackState } from "@/features/shared/types";
 import { createClient } from "@/lib/supabase/client";
 import type { AccountPayable, IncomeSource, Installment, Reimbursement } from "@/lib/supabase/types";
+import { outstandingReimbursementPrincipal } from "@/features/reimbursements/interest";
 
 type ModalState = { mode: "create"; item: null } | { mode: "edit"; item: PaymentPlanItemRow } | null;
 
@@ -227,7 +228,7 @@ function buildSourceOptions(itemType: string, sources: PlanSourceData) {
   }
   if (itemType === "credit_card_invoice") return sources.invoices.map((item) => ({ id: item.id, label: `Fatura ${item.reference_month.slice(0, 7)}`, amount: Number(item.total_amount) - Number(item.paid_amount), date: item.due_date }));
   if (itemType === "installment") return sources.installments.map((item) => ({ id: item.id, label: item.description, amount: Number(item.installment_amount), date: item.due_month }));
-  if (itemType === "reimbursement") return sources.reimbursements.map((item) => ({ id: item.id, label: item.description ?? "Reembolso", amount: Number(item.expected_amount) - Number(item.received_amount), date: item.expected_date ?? "" }));
+  if (itemType === "reimbursement") return sources.reimbursements.map((item) => ({ id: item.id, label: item.description ?? "Reembolso", amount: outstandingReimbursementPrincipal(item), date: item.expected_date ?? "" }));
   if (itemType === "income_source") return sources.incomeSources.map((item) => ({ id: item.id, label: item.name, amount: Number(item.amount), date: item.expected_date ?? "" }));
   return [];
 }

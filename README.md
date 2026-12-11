@@ -1,5 +1,7 @@
 # Hub VZ
 
+Current release: **1.3.0**. See [release validation and design system](docs/HUB_VZ_1_3_0.md).
+
 Hub VZ is a private personal hub for finances, goals, decisions, purchases, notes and planning. The financial module is the main module and focuses on monthly payment planning, credit card invoices, reimbursements, third-party expenses, cash flow risk, and practical financial decisions.
 
 This is not intended to be a generic expense tracker. The product exists to help answer operational questions such as:
@@ -1281,8 +1283,18 @@ Essa migration cria a tabela `diagnostic_alert_ignores`, usada para ocultar aler
 
 ## Revisão semanal com Google Tasks
 
+A Central de Relatórios fica em `/dashboard/reports`, no menu Financeiro. A
+[documentação dos relatórios](docs/FINANCIAL_REPORTS.md) descreve os indicadores,
+os filtros, as exportações, o cadastro de cartões e a migration preparada.
+
 A rota `/dashboard/weekly-review` adiciona uma camada de leitura e histórico sobre o Google Tasks.
 O Hub VZ não edita, move ou conclui tarefas no Google; ele apenas lê, sincroniza, categoriza internamente e gera eventos/relatórios.
+
+Em **Retrospectiva**, selecione 7 dias, 1 mês, 3 meses, 9 meses ou 1 ano. A aba mostra entregas pela data de conclusão do Google, reaberturas observadas, projetos ou listas com atividade e tarefas sem avanço. A data da primeira coleta completa e os intervalos sem coleta delimitam a interpretação do histórico. O atalho é `/dashboard/weekly-review?tab=retrospective`. [Critérios da retrospectiva](docs/WEEKLY_REVIEW_RETROSPECTIVE.md)
+
+Na revisão, **Registrar ou revisar uma espera** permite informar a dependência de uma tarefa em aberto e limpar o motivo quando ela for liberada. O motivo fica no histórico privado de eventos do próprio usuário, com o tipo `HUB_WAITING_REASON`. A revisão lê o último valor salvo para a tarefa. O Gemini e a tela usam essa informação para separar ações disponíveis de esperas.
+
+A tela acompanha **Sincronizar agora** por listas inteiras e exibe o tempo decorrido. A análise semanal informa a etapa atual enquanto o Gemini está trabalhando. Os endpoints de sincronização e análise aceitam `Accept: application/x-ndjson` para acompanhar o progresso. Chamadores que pedem JSON continuam recebendo o resultado final em JSON.
 
 Configuração OAuth:
 - Crie um OAuth Client no Google Cloud Console.
@@ -1293,15 +1305,18 @@ Configuração OAuth:
   - `GOOGLE_TASKS_CLIENT_ID`
   - `GOOGLE_TASKS_CLIENT_SECRET`
   - `GOOGLE_TASKS_TOKEN_ENCRYPTION_KEY`
-  - `GEMINI_API_KEY` para gerar a análise textual da semana
-  - `GEMINI_WEEKLY_REVIEW_MODEL` para escolher o modelo da análise semanal, padrão `gemini-2.5-flash`
+  - `GEMINI_API_KEY` como segredo do servidor usado para gerar a análise
+  - `GEMINI_WEEKLY_REVIEW_MODEL` para escolher o modelo da análise semanal, padrão `gemini-3.5-flash-lite`
   - `GEMINI_WEEKLY_REVIEW_MAX_OUTPUT_TOKENS` para controlar o limite de saída da análise, padrão `3000`
-  - `GEMINI_WEEKLY_REVIEW_THINKING_BUDGET` para controlar thinking no Gemini 2.5 Flash, padrão `0`
   - `CRON_SECRET` para proteger a sincronização automática
   - `SUPABASE_SERVICE_ROLE_KEY` somente no servidor, usado pelo cron para processar usuários conectados
 
 Escopo usado:
 - `https://www.googleapis.com/auth/tasks.readonly`
+
+Se a revisão indicar que a sincronização parou, use **Conectar Google Tasks** e depois **Sincronizar agora**. O acesso ao Tasks usa OAuth próprio. Em projetos externos do Google com a tela de consentimento em teste, o token de renovação desse escopo expira após sete dias. [Expiração do OAuth no Google](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+Conclua o consentimento no mesmo navegador em que o iniciou. Cada tentativa de conexão tem validade de 30 minutos e é identificada separadamente, inclusive quando há mais de uma aba aberta. Se a tentativa expirar, abra **Reconectar Google Tasks** na revisão para começar outra. A mensagem do retorno aparece uma vez e a URL da revisão volta a ficar limpa.
 
 Migrations necessárias:
 - `supabase/migrations/202606180001_routine_weekly_review_google_tasks.sql`
@@ -1317,35 +1332,24 @@ Como testar sincronização manual:
 6. Clique em `Sincronizar agora`.
 7. Confira listas, tarefas abertas/concluídas, eventos da semana, contagens por lista/categoria e visão mensal.
 8. Selecione a semana desejada.
-9. Clique em `Gerar análise da semana`.
-10. Confira status, data da última análise e texto salvo.
+9. Na semana atual, confira **O que fazer agora** no topo da página. Use o botão de geração para tentar novamente ou atualizar explicitamente a análise.
+10. Abra o título de uma recomendação para ver a tarefa no Google Tasks. Para tarefas antigas sem link, o Hub abre o detalhe local.
 
-A análise com Gemini:
+### Recomendações da Revisão semanal
 
-- roda somente após clique explícito do usuário
-- usa chamada server-side, sem expor `GEMINI_API_KEY` no frontend
-- envia apenas um JSON resumido com contagens, títulos, datas, listas, categorias e eventos relevantes
-- limita o payload padrão para até 12 tarefas concluídas, 12 tarefas abertas e 10 eventos relevantes
-- em caso de `MAX_TOKENS`, tenta novamente com 8 concluídas, 8 abertas e 5 eventos
-- ignora eventos `CREATED` em massa no payload da IA
-- envia JSON compacto com `JSON.stringify(inputSummary)` para reduzir tokens
-- envia `generationConfig.thinkingConfig.thinkingBudget`, padrão `0`
-- orienta o Gemini a responder em Markdown/texto estruturado, nunca em JSON ou bloco de código
-- se uma resposta antiga vier como JSON ou ```json, o Hub extrai `revisao_semanal` e renderiza como relatório visual
-- exibe a análise em seções visuais: Resumo da semana, Avanços, Focos da semana, Pontos negligenciados, Pendências e Próxima semana
-- não envia `raw_json`, tokens, IDs internos sensíveis ou dados desnecessários
-- não cria, edita, move ou conclui tarefas no Google Tasks
-- salva o resultado em `routine_ai_summaries` por semana
-- salva metadados de diagnóstico em `input_summary_json.metadata.gemini`: `finishReason`, `usageMetadata` resumido, contagem de tokens, `safetyRatings`, `promptFeedback`, modelo e limite de saída
-- se `finishReason=MAX_TOKENS`, mostra erro indicando que o Hub reduziu os dados e tentou novamente
-- se houver bloqueio de segurança, mostra erro para revisar os dados enviados
-- considera a análise válida com mais de 700 caracteres e pelo menos 4 seções esperadas
+O servidor consulta as tarefas do usuário com paginação e seleciona até 80 candidatas por prazo e lista. Envia ao Gemini referências temporárias, títulos, datas, notas de até 1.400 caracteres e contexto da semana e das preferências da pessoa. Cada recomendação apresenta uma tarefa executável, o motivo, um primeiro passo e, quando aplicável, uma informação que falta. O servidor confere as referências e monta os títulos e links a partir dos dados sincronizados. Quando a seleção é limitada, a interface informa quantas candidatas ficaram de fora.
+
+Um bloqueio explícito nas notas pode retirar a tarefa das recomendações. A relação entre tarefa e subtarefa indica hierarquia. Tarefas concluídas entram no histórico. Quando há registro de uma sincronização completa, apenas tarefas abertas vistas nessa leitura concorrem às três sugestões. Se a conexão precisar ser renovada, a tela identifica a última sincronização bem-sucedida e oferece o link de reconexão.
+
+O resultado fica em `routine_ai_summaries` por usuário e semana. A abertura da semana atual reaproveita a análise do dia e da última sincronização. Em caso de falha do provedor, a última análise válida continua disponível e o botão permite tentar novamente. Relatórios anteriores em texto continuam legíveis.
+
+A chave e a chamada ao Gemini ficam no servidor. Para substituir a credencial, crie uma chave no projeto de nível gratuito do Google AI Studio. Na Vercel, abra o projeto **financeiro-vz → Settings → Environment Variables → GEMINI_API_KEY → Edit**, salve como **Secret** e publique um novo deployment para ativá-la. O modelo de texto usado na revisão tem entrada e saída gratuitas no Free Tier. [Chaves no Google AI Studio](https://aistudio.google.com/api-keys) · [Preços e cota do modelo](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 
 Sincronização automática:
 
 - endpoint: `/api/routine/sync/google-tasks`
 - protegido por `CRON_SECRET`
-- configurado em `vercel.json` para rodar a cada 1 hora
+- configurado em `vercel.json` para rodar diariamente às 09h UTC (05h em Cuiabá)
 - usa o mesmo motor da sincronização manual
 - registra execuções em `routine_sync_runs`
 - atualiza `last_sync_attempt_at`, `last_successful_sync_at` e `last_sync_error`
@@ -1394,7 +1398,7 @@ Regra de baseline da primeira sincronização:
 - `Geral/Hoje` é tratado como fila de prioridade, não como categoria principal
 - a tela de Revisão semanal esconde eventos técnicos e IDs do Google em "Dados técnicos"
 - cards, mês, relatórios salvos e payload da IA usam apenas eventos reais; eventos `CREATED` e `PRIORITIZED` herdados da primeira sincronização ficam só como contexto técnico
-- respostas curtas ou truncadas do Gemini são salvas como erro e precisam ser geradas novamente
+- respostas truncadas ou com referências inválidas permitem nova tentativa e preservam a última análise válida
 
 Validação local do baseline inflado:
 
@@ -1470,6 +1474,11 @@ ou vinculá-los aos IDs existentes, preservando reembolsos e assinaturas.
 Regras confirmadas podem preencher categoria; titularidade permanece pendente
 por padrão. A nova migration de persistência foi preparada, sem aplicação em produção.
 Há atualização ao abrir a tela a cada 24h e rotina local opcional `npm run sync:pluggy`.
+
+A Caixa de Entrada e o MCP exibem os dados da operação e dos participantes que
+o Pluggy informou. A busca aceita nomes de remetentes e destinatários. A prévia
+pode recuperar metadados de versões históricas da mesma movimentação.
+[Auditoria dos metadados e critérios de conciliação](docs/PLUGGY_BANK_METADATA.md)
 **Histórico Organizze → somente referência** consulta categorias, tags e IDs
 preservados independentemente da migration pendente. Configuração privada,
 limites e revisão da migration em [docs/MEU_PLUGGY.md](docs/MEU_PLUGGY.md).

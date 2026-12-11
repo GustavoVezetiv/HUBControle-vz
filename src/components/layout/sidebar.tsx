@@ -139,7 +139,7 @@ export function Sidebar({
       <aside
         className={[
           "hub-sidebar hub-sidebar-motion hidden min-h-screen shrink-0 overflow-hidden border-r px-3 py-5 backdrop-blur transition-[width,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] lg:block",
-          collapsed ? "w-20" : "w-80",
+          collapsed ? "w-[4.25rem]" : "w-64",
         ].join(" ")}
       >
         <SidebarContent
@@ -208,13 +208,12 @@ function SidebarContent({
         <div className="flex items-start justify-between gap-3">
           <div className={collapsed ? "flex w-full justify-center" : ""}>
             <div className={collapsed ? "text-center" : ""}>
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-mint-600">Hub VZ</p>
+              <p className="text-sm font-semibold tracking-[-0.03em] text-ink-950">Hub VZ<span className="ml-1.5 text-xs font-normal text-ink-600">/</span></p>
               <div
                 className={`hub-sidebar-label grid transition-[grid-template-rows,opacity,transform] duration-400 ease-out ${collapsed ? "grid-rows-[0fr] -translate-x-2 opacity-0" : "grid-rows-[1fr] translate-x-0 opacity-100"}`}
               >
                 <div className="min-h-0 overflow-hidden">
-                  <h2 className="mt-2 text-lg font-semibold text-ink-950 dark:text-slate-100">Central</h2>
-                  {!mobile ? <p className="mt-1 text-sm text-ink-600 dark:text-slate-300">Módulos agrupados por área, com foco no que você usa todo dia.</p> : null}
+                  <p className="mt-1 text-xs text-ink-600">Finanças & rotina</p>
                 </div>
               </div>
             </div>
@@ -241,7 +240,7 @@ function SidebarContent({
         </div>
       </div>
 
-      <nav className={`${mobile ? "mt-4" : "mt-7"} space-y-3`} aria-label="Navegação principal">
+      <nav className={`${mobile ? "mt-4" : "mt-7"} space-y-1`} aria-label="Navegação principal">
         {groups.map((group) => {
           const isOpen = collapsed ? false : openGroups.includes(group.id);
           const hasActiveItem = group.items.some((item) => isItemActive(item, pathname));

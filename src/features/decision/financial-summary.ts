@@ -11,6 +11,7 @@ import type {
 import type { PeriodValue } from "@/features/shared/period";
 import { calculateAccountInterest } from "@/features/accounts-payable/interest";
 import { calculateReimbursementInterest } from "@/features/reimbursements/interest";
+import { isIndependentAccount, isRealIncome } from "./financial-roles";
 
 export type FinancialDataset = {
   accounts: AccountPayable[];
@@ -79,7 +80,7 @@ const openReimbursementStatuses = new Set(["expected", "partial", "late"]);
 
 export function buildFinancialSummary(data: FinancialDataset, period?: PeriodValue, now = new Date()): FinancialSummary {
   const boundaries = getMonthBoundaries(now, period);
-  const activeAccounts = data.accounts.filter((account) => openAccountStatuses.has(account.status));
+  const activeAccounts = data.accounts.filter((account) => openAccountStatuses.has(account.status) && isIndependentAccount(account));
   const currentAccounts = activeAccounts.filter((account) =>
     isWithin(account.due_date, boundaries.monthStart, boundaries.monthEnd),
   );
@@ -89,6 +90,7 @@ export function buildFinancialSummary(data: FinancialDataset, period?: PeriodVal
   const currentIncome = data.incomeSources.filter(
     (income) =>
       income.status === "expected" &&
+      !["own_transfer", "transfer", "investment_redemption"].includes(income.source_type) &&
       income.expected_date &&
       isWithin(income.expected_date, boundaries.monthStart, boundaries.monthEnd),
   );
@@ -125,7 +127,7 @@ export function buildFinancialSummary(data: FinancialDataset, period?: PeriodVal
   );
 
   const realIncomeExpected = sum(
-    currentIncome.filter((income) => income.inflow_kind === "real_income"),
+    currentIncome.filter(isRealIncome),
     (income) => income.amount,
   );
   const reimbursementsExpected = sum(
@@ -350,12 +352,12 @@ function buildFlowRows(
     })),
     ...incomeSources.map((income) => ({
       date: income.expected_date ?? "",
-      type: income.inflow_kind === "real_income" ? "Receita real" : "Entrada vinculada",
+      type: isRealIncome(income) ? "Receita real" : "Entrada vinculada",
       description: income.name,
       amount: Number(income.amount),
       direction: "in" as const,
-      status: income.inflow_kind === "real_income" ? "Livre" : "Não é renda livre",
-      linkedMoney: income.inflow_kind !== "real_income",
+      status: isRealIncome(income) ? "Livre" : "Não é renda livre",
+      linkedMoney: !isRealIncome(income),
     })),
     ...invoices.map((invoice) => ({
       date: invoice.due_date,

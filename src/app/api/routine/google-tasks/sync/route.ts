@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 
-import { syncGoogleTasksForUser } from "@/features/weekly-review/sync";
+import { createProgressResponse, ProgressError, wantsProgress } from "@/features/weekly-review/progress-stream";
+import { syncGoogleTasksForUser, type RoutineSyncResult } from "@/features/weekly-review/sync";
+import type { SyncListProgress } from "@/features/weekly-review/sync-progress";
 import { createClient } from "@/lib/supabase/server";
 
-export async function POST() {
+export async function POST(request: Request) {
   const supabase = await createClient();
 
   if (!supabase) {
@@ -15,7 +17,15 @@ export async function POST() {
     return NextResponse.json({ error: "Sessão não encontrada." }, { status: 401 });
   }
 
-  const result = await syncGoogleTasksForUser(supabase, auth.user.id);
+  const userId = auth.user.id;
+  if (wantsProgress(request)) {
+    return createProgressResponse<SyncListProgress, RoutineSyncResult>(async (notify) => {
+      const result = await syncGoogleTasksForUser(supabase, userId, { onProgress: notify });
+      if (result.error || !result.data) throw new ProgressError(result.error?.message ?? "Não foi possível sincronizar.");
+      return result.data;
+    });
+  }
+  const result = await syncGoogleTasksForUser(supabase, userId);
 
   if (result.error || !result.data) {
     return NextResponse.json({ error: result.error?.message ?? "Não foi possível sincronizar." }, { status: 400 });

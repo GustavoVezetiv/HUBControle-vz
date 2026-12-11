@@ -227,6 +227,119 @@ O período padrão de 45 dias foi mantido, agora com atalhos Este mês e Último
 dias. O resultado discrimina movimentos novos/atualizados da origem e preservação
 dos registros já existentes; consultar não significa importar para o financeiro.
 
+### Faturas do cartão e conciliação
+
+Em **Cartões → Faturas → Prévia de faturas do Meu Pluggy**, a consulta `GET
+/api/pluggy/invoices` compara o backup privado com as faturas do proprietário no
+Hub. O painel mostra fechamento, vencimento, total informado, pagamentos
+atribuídos ao ciclo, saldo, compras identificadas, juros, IOF, outros encargos,
+saldo anterior e saldo financiado quando há evidência. Se só houver vencimento
+da conta para um ciclo futuro, a prévia fica provisória até o banco informar a
+fatura. O saldo genérico da conta de crédito pode ser limite usado no Open
+Finance, então o painel deixa o total provisório em aberto.
+
+A coleta lê todas as páginas de `/bills` por cartão. A consulta paginada de
+movimentações de cartão pode buscar o contexto dos dois ciclos fechados recentes
+em uma janela de até 120 dias, fora da janela solicitada quando necessário.
+Esse contexto permanece no backup e fora do staging. Projeções usam a versão
+mais recente observada de cada fatura pela chave conexão/cartão/ID externo e
+mantêm faturas históricas quando uma coleta posterior deixa de enviá-las.
+
+Os pagamentos estruturados podem aparecer na própria fatura ou na seguinte.
+A data do pagamento é comparada com esses dois vencimentos, com tolerância de
+sete dias e atribuição somente quando houver uma única correspondência. IDs
+repetidos não aumentam o total pago. Pagamentos sem ciclo claro ficam para
+revisão e podem deixar o saldo indeterminado. O débito na conta e o crédito no
+cartão ficam como evidências e não são somados ao pagamento estruturado.
+Encargos estruturados têm prioridade sobre o mesmo componente identificado nas
+movimentações. Linhas informativas e agregadas ficam fora da soma dos encargos.
+O saldo da fatura anterior é mostrado como referência do ciclo anterior, sem
+ser adicionado ao total informado no ciclo atual.
+
+O cartão oficial é sugerido por instituição e final, ou por instituição quando
+há um único cartão em cada origem e não há finais conflitantes. A comparação
+exige o mesmo vencimento. Divergência de dia, vínculo ambíguo ou diferença em
+fatura quitada exige revisão. A sincronização atualiza a prévia, sem registrar
+compras, pagamentos ou valores nas faturas oficiais. Compras com origem ligada
+a outro ciclo também ficam em revisão na Caixa de Entrada. As faturas, os IDs
+e os vínculos de reembolsos do Hub permanecem no fluxo existente.
+
+Leituras de referência e limitações do provedor. [Faturas e pagamentos](https://v2.docs.pluggy.ai/pt/docs/products/credit-card-bills) · [Contas de cartão](https://docs.pluggy.ai/en/docs/products/accounts) · [Movimentações e parcelas](https://docs.pluggy.ai/en/docs/products/credit-card-installments).
+
+### Faturas oficiais e recebimentos pelo MCP
+
+- `hub_list_pluggy_invoices` consulta ciclos por instituição e vencimento. Use
+  `sourceKey`, `expectedUpdatedAt` e `matchedCardId` da consulta. A versão da
+  origem muda se os valores mudarem. Um ciclo provisório, com pagamentos
+  ambíguos ou sem valor pago verificável fica disponível para conferência.
+- Em `hub_prepare_import_reviews`, use `apply_pluggy_invoice` com a chave,
+  a versão e `creditCardId`. Revise a comparação com a fatura oficial e confirme
+  com `hub_confirm_import_reviews` e `CONFIRMO CONCILIAR`. A operação registra o
+  total e o valor pago acumulado do banco, as datas e as parcelas de pagamento,
+  além dos encargos e saldos informados em `credit_card_invoices.pluggy_statement`.
+  Compras, contas a pagar e reembolsos existentes conservam seus vínculos. Os
+  recálculos locais continuam atualizando a composição das compras da fatura.
+- Para um crédito já lançado no Hub, `hub_get_import_movement` mostra
+  `receiptDateCandidates` de mesmo valor e data divergente. Use `link_receipt`
+  com `targetId` e `reconciliationReason` na proposta própria. A confirmação
+  grava o vínculo e a auditoria com ambas as datas. O recebimento oficial e
+  seus abatimentos permanecem como registrados.
+- Faturas ou recebimentos podem compartilhar uma proposta entre si. Prepare
+  as outras revisões em lote separado. Confirmações repetidas devolvem o resultado
+  registrado. Mudanças na versão, conflitos de ciclo ou um recebimento já
+  vinculado a outro crédito Pluggy exigem nova revisão. Faturas quitadas,
+  canceladas e arquivadas ficam protegidas.
+
+Para publicar este fluxo, aplique primeiro a migration
+`20261126024655_mcp_pluggy_financial_reviews.sql` no ambiente autorizado.
+Ela instala a proteção do extrato e a RPC de confirmação acessível pelo servidor.
+
+### Baixa de reembolsos e conciliação agrupada
+
+- `hub_list_reimbursements` ajuda a localizar a pessoa e os títulos abertos.
+  Em `hub_prepare_reimbursement_settlement`, informe a pessoa, a data, o valor
+  em centavos, uma chave de idempotência e os títulos com suas versões. Use
+  `allocation: "automatic"` para começar pelo vencimento mais antigo ou
+  `allocation: "manual"` com os centavos de cada título. A proposta mostra os
+  saldos que ficam em aberto e conserva os IDs e valores originais.
+- Para um pagamento, use `kind: "payment"`. A confirmação gera uma entrada
+  vinculada de reembolso pelo total recebido. Se houver um crédito Meu Pluggy
+  conferido, inclua `bankSource` com sua chave e versão. Para compensação,
+  use `kind: "compensation"` com a despesa oficial, sua versão e a justificativa.
+  A baixa registra a compensação no título e na auditoria. O caixa registra
+  somente recebimentos monetários. Confirme a proposta exata com
+  `hub_confirm_reimbursement_settlement` e `CONFIRMO A BAIXA`.
+- Para conciliar recebimentos que já estão no Hub, use `link_receipts_group`
+  em `hub_prepare_import_reviews`. Informe `sourceKey` e `expectedUpdatedAt`
+  da origem principal, os mesmos campos de cada crédito em `additionalSources`,
+  os recebimentos existentes em `receiptIds` e `reconciliationReason`.
+  O grupo aceita um crédito para vários recebimentos ou vários créditos para
+  um recebimento. As somas precisam coincidir em centavos. `hub_confirm_import_reviews`
+  exige `CONFIRMO CONCILIAR`. A confirmação grava os vínculos e a auditoria sem
+  novo abatimento. O nome do pagador é uma
+  evidência de conferência e pode divergir da pessoa responsável.
+- Na criação a partir de uma movimentação Pluggy, `target` pode indicar o
+  módulo de destino. Use `targetId` para a ação de vínculo. A criação exige
+  movimento liquidado em BRL, natureza e titularidade confirmadas e ausência
+  de correspondência. Pagamentos de fatura, transferências próprias e
+  operações informativas ficam para revisão.
+- Os filtros de valor aceitam `amount`, `minAmount` e `maxAmount` em reais,
+  como `R$ 1.234,56`, e variantes em centavos `amountCents`, `minAmountCents` e
+  `maxAmountCents`. Use um formato por limite. O intervalo inclui os extremos
+  e a filtragem ocorre antes da paginação. Em extratos, a comparação usa o
+  valor absoluto e os filtros de direção continuam disponíveis.
+
+`hub_create_account` e `hub_update_account` usam o executor de contas simples,
+restrito ao servidor e com as validações de titularidade, auditoria e
+idempotência existentes. As ferramentas detalhadas continuam no executor de
+módulos. A confirmação de importações usa os fluxos transacionais próprios.
+
+As migrations `20261126031856_mcp_reimbursement_settlements.sql` e
+`20261126031915_mcp_grouped_receipt_reconciliation.sql` instalam as proteções e
+as RPCs antes do deploy do código. A conferência de escrita usa somente
+fixtures em PostgreSQL isolado. A validação em produção consulta as ferramentas
+com a conta autorizada.
+
 O histórico Organizze oficial possui 1.555 movimentações, 110 categorias e 20 tags,
 com período solicitado até 22/10/2026. Ele é lido do arquivo, agora com os registros
 mais recentes primeiro. A consulta real a `/api/organizze/preview?action=extract`
@@ -479,6 +592,28 @@ para os backups e execução da rotina no mesmo host; filesystem efêmero Vercel
 oferece essa garantia. Não foi feito deploy nem prometida persistência em nuvem.
 
 ## Endpoints e validação
+
+### Filtros por valor
+
+A Caixa de Entrada, as conciliações Pluggy e Organizze, os reembolsos, as
+receitas, as despesas e os lançamentos de cartão aceitam valor exato, mínimo
+e máximo. Os limites são inclusivos. Por exemplo, digite `R$ 1.725,00` no
+campo de valor exato ou preencha os dois limites para pesquisar uma faixa.
+As movimentações bancárias usam o módulo do valor em BRL. O filtro de pessoa
+considera o lançamento confirmado, inclusive nos grupos de recebimentos.
+O filtro de reembolso considera o principal a receber, incluindo abatimentos
+por compensação já registrados.
+
+No MCP, as consultas correspondentes aceitam `amount`, `minAmount` e
+`maxAmount` em reais ou `amountCents`, `minAmountCents` e `maxAmountCents`
+como números inteiros. Use uma unidade por limite. Combine com `institution`,
+`card`, `personId`, período e situação conforme os campos de cada consulta.
+Em `hub_list_transactions`, cartão e fatura são `creditCardId` e `invoiceId`.
+Em `hub_list_reimbursements`, o valor original é o padrão e `amountBasis`
+com o valor `outstanding` filtra pelo saldo. Em `hub_list_pending_charges`,
+o saldo é o padrão. As consultas aplicam os filtros antes de `offset` e
+`limit`. Registros manuais sem vínculo bancário permanecem consultáveis por
+valor, pessoa, data e situação nas listas oficiais.
 
 - `GET /api/pluggy/dashboard`: visão unificada e configurações (sem segredos).
 - `GET /api/pluggy/dashboard?action=download&institution=<banco>`: backup próprio.

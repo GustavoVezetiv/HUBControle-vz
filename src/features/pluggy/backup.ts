@@ -7,6 +7,7 @@ import { validatePeriod } from "../organizze/extraction";
 import { isUuid } from "./client";
 import type { PluggySnapshot } from "./types";
 import { institutions } from "./types";
+import { recoverBankEvidence } from "./bank-metadata";
 
 const folder = join(process.cwd(), "tmp", "pluggy-backups");
 const pattern = /^\d{4}-\d{2}-\d{2}T[\d-]+Z-[a-f0-9-]{36}$/;
@@ -46,6 +47,15 @@ export function validatePluggySnapshot(
     if (!isUuid(row.id) || !accounts.has(String(row.accountId)) || ids.has(key))
       throw new Error("Movimentação inválida.");
     ids.add(key);
+  }
+  if (s.invoiceContext !== undefined) {
+    if (!Array.isArray(s.invoiceContext) || s.invoiceContext.length > 200000) throw new Error("Contexto de fatura inválido.");
+    const cards = new Set(s.accounts.filter((row) => row.type === "CREDIT").map((row) => row.id));
+    for (const row of s.invoiceContext) {
+      const key = `${row.accountId}:${row.id}`;
+      if (!isUuid(row.id) || !cards.has(row.accountId) || ids.has(key)) throw new Error("Movimentação de fatura inválida.");
+      ids.add(key);
+    }
   }
   for (const row of s.bills)
     if (!accounts.has(row.accountId) || !isUuid(row.raw?.id))
@@ -106,22 +116,26 @@ type AccumulatedBackup = {
   backupId: string;
   latestPeriod: PluggySnapshot["period"];
   snapshot: PluggySnapshot;
+  historicalEvidence: Map<string, PluggySnapshot["transactions"][number]>;
 };
 
 // All connections share a folder. Read each immutable snapshot once per request,
 // not once per bank. No raw financial data is cached between requests/users.
-export async function accumulatedPluggyBackups(owner: string, items: string[]) {
+export async function accumulatedPluggyBackups(owner: string, items: string[], allowCreate = true) {
   const requested = new Set(items);
   const results = new Map<string, AccumulatedBackup>();
   if (!requested.size) return results;
-  const remote = usesRemoteImportBackups() ? await remoteSnapshotStorage("pluggy", owner) : null;
+  const remote = usesRemoteImportBackups() ? await remoteSnapshotStorage("pluggy", owner, allowCreate) : null;
   const names = (remote ? await remote.list() : await readdir(folder).catch(() => [] as string[]))
     .filter((name) => pattern.test(name))
     .sort();
   const accumulated = new Map<string, {
     latest: { backupId: string; snapshot: PluggySnapshot };
     movements: Map<string, PluggySnapshot["transactions"][number]>;
+    historicalEvidence: Map<string, PluggySnapshot["transactions"][number]>;
+    invoiceContext: Map<string, PluggySnapshot["transactions"][number]>;
     accounts: Map<string, PluggySnapshot["accounts"][number]>;
+    bills: Map<string, PluggySnapshot["bills"][number]>;
     firstDay: string;
     lastDay: string;
   }>();
@@ -147,7 +161,7 @@ export async function accumulatedPluggyBackups(owner: string, items: string[]) {
       if (!backup) continue;
       const s = backup.snapshot;
       const state = accumulated.get(s.itemId) ?? {
-        latest: backup, movements: new Map(), accounts: new Map(),
+        latest: backup, movements: new Map(), historicalEvidence: new Map(), invoiceContext: new Map(), accounts: new Map(), bills: new Map(),
         firstDay: s.period.start, lastDay: s.period.end,
       };
       const { movements, accounts } = state;
@@ -155,36 +169,67 @@ export async function accumulatedPluggyBackups(owner: string, items: string[]) {
       // window. Update identical IDs in place; never infer deletions from absence.
       for (const row of s.transactions) {
         const key = `${row.accountId}:${row.id}`;
-        const old = movements.get(key);
-        if (
-          old &&
-          typeof old.updatedAt === "string" &&
-          typeof row.updatedAt === "string" &&
-          Date.parse(old.updatedAt) > Date.parse(row.updatedAt)
-        )
-          continue;
-        movements.set(key, row);
+        const existing = movements.get(key);
+        const newest = existing && isNewerMovement(existing, row) ? existing : row;
+        const older = newest === row ? existing : row;
+        const evidence = recoverBankEvidence(newest, older, state.historicalEvidence.get(key));
+        if (evidence.recovered) state.historicalEvidence.set(key, evidence.raw);
+        else state.historicalEvidence.delete(key);
+        movements.set(key, newest);
+      }
+      for (const row of s.invoiceContext ?? []) {
+        const key = `${row.accountId}:${row.id}`;
+        const old = state.invoiceContext.get(key);
+        if (isNewerMovement(old, row)) continue;
+        state.invoiceContext.set(key, row);
       }
       for (const row of s.accounts) accounts.set(String(row.id), row);
+      for (const row of s.bills) {
+        const key = `${row.accountId}:${row.raw.id}`;
+        const observedAt = row.observedAt ?? s.fetchedAt;
+        const previous = state.bills.get(key);
+        if (!previous?.observedAt || observedAt >= previous.observedAt) {
+          state.bills.set(key, { ...row, observedAt });
+        }
+      }
       state.firstDay = s.period.start < state.firstDay ? s.period.start : state.firstDay;
       state.lastDay = s.period.end > state.lastDay ? s.period.end : state.lastDay;
       state.latest = backup;
       accumulated.set(s.itemId, state);
     }
   }
-  for (const [item, { latest, accounts, movements, firstDay, lastDay }] of accumulated) {
+  for (const [item, { latest, accounts, movements, historicalEvidence, invoiceContext, bills, firstDay, lastDay }] of accumulated) {
     const currentAccounts = new Set(latest.snapshot.accounts.map((row) => row.id));
+    // Keep an already in-scope movement in its existing stream, and use the
+    // newer provider revision if we later saw it while reading bill context.
+    for (const [key, row] of invoiceContext) {
+      const normal = movements.get(key);
+      if (!normal) continue;
+      const newest = isNewerMovement(row, normal) ? row : normal;
+      const evidence = recoverBankEvidence(newest, newest === row ? normal : row, historicalEvidence.get(key));
+      if (evidence.recovered) historicalEvidence.set(key, evidence.raw);
+      else historicalEvidence.delete(key);
+      movements.set(key, newest);
+      invoiceContext.delete(key);
+    }
     results.set(item, {
       ...latest,
       latestPeriod: latest.snapshot.period,
+      historicalEvidence,
       snapshot: {
         ...latest.snapshot,
         accounts: [...accounts.values()],
         previousAccountIds: [...accounts.keys()].filter((id) => !currentAccounts.has(id)),
         transactions: [...movements.values()],
+        invoiceContext: [...invoiceContext.values()],
+        bills: [...bills.values()],
         period: { start: firstDay, end: lastDay },
       },
     });
   }
   return results;
+}
+
+function isNewerMovement(left: PluggySnapshot["transactions"][number] | undefined, right: PluggySnapshot["transactions"][number]) {
+  return typeof left?.updatedAt === "string" && typeof right.updatedAt === "string" && Date.parse(left.updatedAt) > Date.parse(right.updatedAt);
 }

@@ -1,6 +1,6 @@
 import "server-only";
 import { pluggyConfig } from "./config";
-import { configuredPluggyReader, PluggyError } from "./client";
+import { configuredPluggyReader, isUuid, PluggyError } from "./client";
 import { accumulatedPluggyBackups, latestPluggyBackup, savePluggyBackup } from "./backup";
 import { latestOrganizzeBackup } from "../organizze/backup";
 import { organizzeHistory } from "../organizze/history";
@@ -12,7 +12,9 @@ import type { AppSupabaseClient } from "../shared/types";
 import type { Institution } from "./types";
 import type { Period } from "../organizze/types";
 import type { SyncProgress } from "./sync-progress";
-import { indexMerchantHistory, recognizeMerchant } from "./merchants";
+import { indexMerchantHistory, publicMerchantMetadata, recognizeMerchant } from "./merchants";
+import { bankEvidence, hasBankEvidence, recoverBankEvidence, suggestBankTransfers } from "./bank-metadata";
+import type { Raw } from "../organizze/types";
 
 export const pluggyToday = () =>
   new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Cuiaba" }).format(new Date());
@@ -96,10 +98,44 @@ export async function pluggyDashboard(
   ]);
   const backups = config.items.map((bank) => bank.valid ? backupByItem.get(bank.itemId) ?? null : null);
   const history = historyBackup ? organizzeHistory(historyBackup.snapshot) : null;
-  const views = backups.map((backup) =>
-    backup ? buildPluggyPreview(backup.snapshot, references, history) : null,
-  );
   const initialByKey = new Map(initialLedger.ledger.map((entry) => [entry.sourceKey, entry]));
+  const paymentEvidence = new Map<string, ReturnType<typeof bankEvidence>>();
+  const views = backups.map((backup, index) => {
+    const bank = config.items[index];
+    if (!bank.valid) return null;
+    const snapshot = backup?.snapshot;
+    const transactions = new Map((snapshot?.transactions ?? []).map(raw => [`${raw.accountId}:${raw.id}`, raw]));
+    const accounts = new Map((snapshot?.accounts ?? []).map(raw => [String(raw.id), raw]));
+    for (const entry of initialLedger.ledger) {
+      const origin = entry.origin;
+      if (origin?.itemId !== bank.itemId || origin.institution !== bank.id ||
+        !["BANK", "CREDIT"].includes(origin.accountType)) continue;
+      const valid = (raw: Raw) => isUuid(raw.id) && raw.accountId === origin.accountId &&
+        entry.sourceKey === `pluggy:${bank.itemId}:${origin.accountId}:${raw.id}`;
+      const latest = valid(entry.latest) ? entry.latest : entry.raw;
+      if (!valid(latest)) continue;
+      const key = `${latest.accountId}:${latest.id}`;
+      const observed = transactions.get(key);
+      if (!observed || Date.parse(String(latest.updatedAt)) > Date.parse(String(observed.updatedAt))) transactions.set(key, latest);
+      if (!accounts.has(origin.accountId)) accounts.set(origin.accountId, {
+        id: origin.accountId, type: origin.accountType,
+        name: origin.accountType === "BANK" ? "Conta em histórico" : "Cartão em histórico",
+      });
+    }
+    if (!snapshot && !transactions.size) return null;
+    for (const [key, raw] of transactions) {
+      const sourceKey = `pluggy:${bank.itemId}:${key}`;
+      const entry = initialByKey.get(sourceKey);
+      const { raw: effective } = recoverBankEvidence(raw, entry?.latest, backup?.historicalEvidence?.get(key), entry?.raw, entry?.linkedRaw);
+      paymentEvidence.set(sourceKey, bankEvidence(effective));
+    }
+    return buildPluggyPreview({
+      version: 1, source: "pluggy", ownerId: owner, institution: bank.id, itemId: bank.itemId,
+      fetchedAt: "", item: {}, bills: [], receipts: [], warnings: [], complete: false,
+      ...snapshot, accounts: [...accounts.values()], transactions: [...transactions.values()],
+      period: { start: "2000-01-01", end: pluggyToday() },
+    }, references, history, backup?.historicalEvidence, initialByKey);
+  });
   const pendingBatches = backups.map((backup, index) => {
     const preview = views[index];
     return backup && preview && initialLedger.ready
@@ -112,6 +148,8 @@ export async function pluggyDashboard(
   const data = stage && needsStaging ? await loadPluggyLedger(client, owner) : initialLedger;
   const banks = config.items.map((bank, index) => {
     const view = views[index];
+    const rows = view?.movements ?? [];
+    const bankRows = rows.filter(row => row.accountType === "BANK");
     const snapshot = backups[index]?.snapshot;
     const state = !config.credentialsPresent
       ? "missing_credentials"
@@ -140,6 +178,16 @@ export async function pluggyDashboard(
       latestCardMovement: view?.movements.filter((row) => row.accountType === "CREDIT").map((row) => row.date).filter(Boolean).sort().at(-1) ?? null,
       bankPending: view?.movements.filter((row) => row.bankStatus === "PENDING").length ?? 0,
       summary: view?.summary ?? null,
+      metadataCoverage: {
+        transactions: rows.length,
+        checking: bankRows.length,
+        withPayerName: bankRows.filter(row => row.bankMetadata?.payer?.name).length,
+        withReceiverName: bankRows.filter(row => row.bankMetadata?.receiver?.name).length,
+        withBothParties: bankRows.filter(row => row.bankMetadata?.paymentCoverage === "both_parties").length,
+        withPaymentReference: bankRows.filter(row => row.bankMetadata?.referenceNumber).length,
+        withEnrichment: rows.filter(row => row.bankMetadata && hasBankEvidence(row.bankMetadata)).length,
+        recoveredFromEarlierRaw: rows.filter(row => row.bankMetadata?.recovered).length,
+      },
       warnings: snapshot?.warnings ?? [],
       unavailable: snapshot?.unavailable ?? [],
     };
@@ -148,6 +196,10 @@ export async function pluggyDashboard(
   const proposals = suggestRules(history, references.categories);
   const merchantHistory = indexMerchantHistory(proposals);
   const merchants = data.merchants ?? [];
+  const linkedPeople = new Map(references.movements.map((movement) => [`${movement.table}:${movement.id}`, movement.personId ?? null]));
+  const transferSuggestions = suggestBankTransfers(views.flatMap(view => (view?.movements ?? []).map(row => ({
+    ...row, institutionId: view!.institutionId,
+  }))), paymentEvidence);
   const movements = views
     .flatMap((view, index) =>
       (view?.movements ?? []).map((row) => {
@@ -183,9 +235,15 @@ export async function pluggyDashboard(
             (entry.linkedRaw ?? entry.raw).date !== entry.latest.date);
         return {
           ...row,
+          transferSuggestion: transferSuggestions.get(row.sourceKey),
           bank: config.items[index].name,
           institutionId: config.items[index].id,
           review,
+          personId: review.targetId ? (linkedPeople.get(`${review.target}:${review.targetId}`) ?? null) : null,
+          groupPersonIds: [...new Set((entry?.review.receiptGroup?.receiptIds ?? []).flatMap((receiptId) => {
+            const personId = linkedPeople.get(`income_sources:${receiptId}`);
+            return personId ? [personId] : [];
+          }))],
           classification,
           merchant,
           selectedCategoryId: review.reviewed
@@ -222,6 +280,7 @@ export async function pluggyDashboard(
       })),
     ),
     categories: references.categories,
+    people: references.people ?? [],
     rules: data.rules,
     proposals,
     merchants,
@@ -245,3 +304,10 @@ export async function pluggyDashboard(
   };
 }
 export type PluggyDashboard = Awaited<ReturnType<typeof pluggyDashboard>>;
+
+export function publicPluggyDashboard(data: PluggyDashboard) {
+  return { ...data,
+    movements: data.movements.map(row => ({ ...row, merchantMetadata: publicMerchantMetadata(row.merchantMetadata) })),
+    merchants: data.merchants.map(row => ({ ...row, cnpj: null, merchantKey: null })),
+  };
+}

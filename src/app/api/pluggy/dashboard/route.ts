@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { pluggyConfig } from "@/features/pluggy/config";
 import {
   pluggyDashboard,
+  publicPluggyDashboard,
   pluggyMessage,
   syncPluggyBank,
 } from "@/features/pluggy/service";
@@ -52,7 +53,7 @@ export async function GET(request: Request) {
         : json({ error: "Nenhum backup desta conexão." }, 404);
     }
     if (params.has("action")) return json({ error: "Ação inválida." }, 400);
-    return json(await pluggyDashboard(auth.client, auth.owner));
+    return json(publicPluggyDashboard(await pluggyDashboard(auth.client, auth.owner)));
   } catch {
     return json(
       {
@@ -112,7 +113,7 @@ export async function POST(request: Request) {
               progress({ phase: "review", message: "Comparando com o histórico Organizze e com os registros existentes no Hub", percent: 96 });
               const data = await pluggyDashboard(auth.client, auth.owner, true);
               progress({ phase: "complete", message: "Consulta concluída; lançamentos financeiros preservados", percent: 100 });
-              send({ type: "result", data });
+              send({ type: "result", data: publicPluggyDashboard(data) });
             } catch (error) {
               send({ type: "error", error: pluggyMessage(error) });
             } finally {
@@ -128,10 +129,10 @@ export async function POST(request: Request) {
         } });
       }
       await syncPluggyBank(bank.id, body.period, body.onlyIfDue === true);
-      return json(await pluggyDashboard(auth.client, auth.owner, true));
+      return json(publicPluggyDashboard(await pluggyDashboard(auth.client, auth.owner, true)));
     }
     if (body.action === "refresh")
-      return json(await pluggyDashboard(auth.client, auth.owner, true));
+      return json(publicPluggyDashboard(await pluggyDashboard(auth.client, auth.owner, true)));
     if (!["review", "rule", "merchant"].includes(body.action) || body.confirm !== true)
       return json({ error: "Confirme explicitamente a revisão ou regra." }, 400);
     const dashboard = await pluggyDashboard(auth.client, auth.owner);
@@ -154,7 +155,7 @@ export async function POST(request: Request) {
       if (result.error) return json({ error: result.error.code === "PGRST202"
         ? "A migration da memória de estabelecimentos ainda precisa ser aplicada."
         : "Associação em conflito ou atualizada. Confira a aba Regras." }, 409);
-      return json(await pluggyDashboard(auth.client, auth.owner));
+      return json(publicPluggyDashboard(await pluggyDashboard(auth.client, auth.owner)));
     }
     if (body.action === "review") {
       if (dashboard.stagingPending)
@@ -225,7 +226,7 @@ export async function POST(request: Request) {
           409,
         );
     }
-    return json(await pluggyDashboard(auth.client, auth.owner, true));
+    return json(publicPluggyDashboard(await pluggyDashboard(auth.client, auth.owner, true)));
   } catch (error) {
     return json({ error: pluggyMessage(error) }, 502);
   }

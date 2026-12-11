@@ -5,6 +5,22 @@ description: Consulte, crie e atualize dados financeiros e de rotina no Hub VZ o
 
 # Hub VZ oficial
 
+## Relatórios financeiros
+
+- Use `hub_get_financial_report` para consultar indicadores, agrupamentos e
+  comparações. Os valores monetários retornam em centavos. Os filtros são os
+  mesmos da Central de Relatórios. `rows` é paginado, e os indicadores cobrem
+  toda a seleção.
+- Use `hub_get_card_identities` para conferir finais, pessoas e modalidades.
+  O titular do cartão é evidência. Confira as exceções já confirmadas no
+  lançamento.
+- `hub_save_report_setting` exige confirmação para salvar associação ou
+  anotação analítica. A anotação tem escopo de relatórios. Use a conciliação
+  existente para modificar a classificação financeira oficial.
+- Informe os alertas de cobertura junto dos números. Referências Pluggy,
+  histórico não importado, desejos e pagamentos de fatura têm papéis próprios.
+  Uma possível duplicidade exige revisão dos registros envolvidos.
+
 Use as ferramentas MCP do Hub VZ para consultar e manter os dados autorizados
 do usuario conectado. A lista de ferramentas e descoberta dinamicamente pelo
 servidor; use a ferramenta especifica do modulo sempre que ela existir.
@@ -53,6 +69,16 @@ forem necessarios para a tarefa do usuario.
   `hub_list_import_movements` e detalhe os selecionados com
   `hub_get_import_movement`. Use `hub_list_import_rules` para apresentar regras
   salvas e sugestões do histórico, com suas justificativas.
+- Use `search` para encontrar o nome do remetente ou destinatário. Em
+  `bankMetadata`, consulte os participantes, os identificadores mascarados,
+  a modalidade, a descrição original e a referência da operação. Um
+  participante vazio significa que a origem consultada não o informou.
+  `recovered` indica que a leitura aproveitou uma versão histórica da mesma
+  movimentação.
+- Use `suggestedPerson` e `transferSuggestion` como indícios para revisão.
+  Um nome em comum não confirma a identidade, e um crédito não confirma
+  receita. Compare a evidência, o valor e o vínculo já existente. Para
+  reembolsos, dê preferência à conferência do recebimento já registrado.
 - Diferencie instituição, origem, categoria, titularidade e status. Mantenha
   a titularidade em aberto quando o responsável for desconhecido. Use tags do
   Organizze como referência de classificação.

@@ -387,7 +387,7 @@ function buildInvoiceTotalMismatchSection(
   }
 
   const items = invoices
-    .filter((invoice) => !invoice.archived_at)
+    .filter((invoice) => !invoice.archived_at && !invoice.pluggy_statement)
     .flatMap((invoice) => {
       const linkedTransactions = transactionGroups.get(invoice.id) ?? [];
       const calculatedTotal = roundMoney(linkedTransactions.reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0));
@@ -544,7 +544,7 @@ function buildEmptyOpenInvoiceSection(
   }
 
   const items = invoices
-    .filter((invoice) => !invoice.archived_at && OPEN_INVOICE_STATUSES.has(invoice.status) && (transactionCountByInvoice.get(invoice.id) ?? 0) === 0)
+    .filter((invoice) => !invoice.archived_at && !invoice.pluggy_statement && OPEN_INVOICE_STATUSES.has(invoice.status) && (transactionCountByInvoice.get(invoice.id) ?? 0) === 0)
     .map((invoice) => ({
       alertKey: `empty-open-invoice:${invoice.id}`,
       alertType: "empty_open_invoice",

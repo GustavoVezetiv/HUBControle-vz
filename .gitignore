@@ -34,3 +34,6 @@ Thumbs.db
 # Local MCP diagnostics and generated artifacts
 /.codex-dev-server*.log
 /tsconfig.tsbuildinfo
+
+# Private visual validation; never publish personal screenshots.
+.codex/evidence/

@@ -21,55 +21,47 @@ export type GoogleTaskPayload = {
 
 const baseUrl = "https://tasks.googleapis.com/tasks/v1";
 
-export async function fetchGoogleTaskLists(accessToken: string) {
-  const lists: GoogleTaskListPayload[] = [];
-  let pageToken: string | undefined;
-
-  do {
-    const params = new URLSearchParams({ maxResults: "100" });
-    if (pageToken) params.set("pageToken", pageToken);
-    const response = await fetch(`${baseUrl}/users/@me/lists?${params.toString()}`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    const payload = await response.json().catch(() => null);
-
-    if (!response.ok) {
-      console.error("Erro técnico ao buscar listas do Google Tasks:", payload);
-      return { data: null, error: "Não foi possível ler as listas do Google Tasks." };
-    }
-
-    lists.push(...((payload?.items ?? []) as GoogleTaskListPayload[]));
-    pageToken = payload?.nextPageToken;
-  } while (pageToken);
-
-  return { data: lists, error: null };
+export function fetchGoogleTaskLists(accessToken: string) {
+  return fetchGooglePages<GoogleTaskListPayload>(new URL(`${baseUrl}/users/@me/lists`), accessToken, "listas");
 }
 
-export async function fetchGoogleTasks(accessToken: string, taskListId: string, options: { updatedMin?: string } = {}) {
-  const tasks: GoogleTaskPayload[] = [];
-  let pageToken: string | undefined;
+export function fetchGoogleTasks(accessToken: string, taskListId: string, options: { updatedMin?: string } = {}) {
+  const url = new URL(`${baseUrl}/lists/${encodeURIComponent(taskListId)}/tasks`);
+  url.searchParams.set("showCompleted", "true");
+  url.searchParams.set("showHidden", "true");
+  if (options.updatedMin) url.searchParams.set("updatedMin", options.updatedMin);
+  return fetchGooglePages<GoogleTaskPayload>(url, accessToken, "tarefas");
+}
 
-  do {
-    const params = new URLSearchParams({
-      maxResults: "100",
-      showCompleted: "true",
-      showHidden: "true",
-    });
-    if (options.updatedMin) params.set("updatedMin", options.updatedMin);
-    if (pageToken) params.set("pageToken", pageToken);
-    const response = await fetch(`${baseUrl}/lists/${encodeURIComponent(taskListId)}/tasks?${params.toString()}`, {
+async function fetchGooglePages<T>(url: URL, accessToken: string, resource: "listas" | "tarefas") {
+  const results: T[] = [];
+  const seenTokens = new Set<string>();
+  url.searchParams.set("maxResults", "100");
+  while (true) {
+    const response = await fetch(url.toString(), {
       headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
     });
     const payload = await response.json().catch(() => null);
-
     if (!response.ok) {
-      console.error("Erro técnico ao buscar tarefas do Google Tasks:", payload);
-      return { data: null, error: "Não foi possível ler tarefas do Google Tasks." };
+      return { data: null, error: `Não foi possível ler ${resource} do Google Tasks (HTTP ${response.status}).` };
     }
-
-    tasks.push(...((payload?.items ?? []) as GoogleTaskPayload[]));
-    pageToken = payload?.nextPageToken;
-  } while (pageToken);
-
-  return { data: tasks, error: null };
+    if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.error ||
+      (payload.items !== undefined && !Array.isArray(payload.items))) {
+      return { data: null, error: `O Google Tasks retornou uma página de ${resource} inválida.` };
+    }
+    for (const item of payload.items ?? []) {
+      if (!item || typeof item.id !== "string" || !item.id || (resource === "listas" && typeof item.title !== "string")) {
+        return { data: null, error: `O Google Tasks retornou dados incompletos na página de ${resource}.` };
+      }
+      results.push(item);
+    }
+    const next = payload.nextPageToken;
+    if (next === undefined || next === "") return { data: results, error: null };
+    if (typeof next !== "string" || seenTokens.has(next)) {
+      return { data: null, error: `O Google Tasks retornou paginação inconsistente em ${resource}.` };
+    }
+    seenTokens.add(next);
+    url.searchParams.set("pageToken", next);
+  }
 }

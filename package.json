@@ -1,6 +1,6 @@
 {
   "name": "financeiro-vz",
-  "version": "0.1.0",
+  "version": "1.3.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -15,7 +15,7 @@
     "validate:reimbursements-debt-summary": "node scripts/validate-reimbursements-debt-summary.mjs",
     "validate:reimbursement-renegotiation": "node scripts/validate-reimbursement-renegotiation.mjs",
     "validate:weekly-review-baseline": "node scripts/validate-weekly-review-baseline.mjs",
-    "test:mcp": "node --experimental-strip-types --experimental-default-type=module --test tests/mcp-security.test.mjs tests/mcp-auth-route.test.mjs",
+    "test:mcp": "node --experimental-strip-types --experimental-default-type=module --test tests/mcp-security.test.mjs tests/mcp-auth-route.test.mjs tests/amount-filters.test.mjs",
     "test:mcp:staging": "node scripts/validate-mcp-staging-v2.mjs",
     "test:mcp:public": "node scripts/validate-mcp-public-oauth.mjs",
     "test:mcp:production:readonly": "node scripts/validate-mcp-production-readonly.mjs",
@@ -25,11 +25,13 @@
     "test:organizze": "node --test tests/organizze-preview.test.mjs",
     "test:organizze:db": "node --test tests/organizze-import-db.test.mjs",
     "test:pluggy": "node --test tests/pluggy-preview.test.mjs",
+    "test:reports": "node --test tests/financial-reports.test.mjs",
+    "preview:reports": "node scripts/preview-financial-reports.mjs",
     "sync:pluggy": "node scripts/sync-pluggy.mjs",
     "extract:organizze": "node scripts/extract-organizze.mjs",
     "test:reimbursements:usability": "node --test tests/reimbursement-usability.test.mjs",
     "preview:reimbursements": "node scripts/preview-reimbursements.mjs",
-    "test:imports": "node --test tests/pluggy-preview.test.mjs tests/organizze-preview.test.mjs tests/import-backup-storage.test.mjs tests/import-backup-restore.test.mjs"
+    "test:imports": "node --test tests/pluggy-preview.test.mjs tests/organizze-preview.test.mjs tests/import-backup-storage.test.mjs tests/import-backup-restore.test.mjs tests/invoice-balances.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.10.3",

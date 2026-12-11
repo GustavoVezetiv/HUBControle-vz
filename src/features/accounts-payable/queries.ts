@@ -6,6 +6,7 @@ import type {
 import { safeLogAction, safeLogCreate, safeLogFieldDiffs } from "@/features/audit/logger";
 import type { AppSupabaseClient } from "@/features/shared/types";
 import { archiveRecord, restoreArchivedRecord } from "@/features/shared/archive";
+import { paginatedRows } from "@/features/shared/paginated-rows";
 
 export type GenerateRecurringAccountsResult = {
   created: number;
@@ -14,7 +15,8 @@ export type GenerateRecurringAccountsResult = {
 };
 
 export async function listAccountsPayable(client: AppSupabaseClient) {
-  return client.from("accounts_payable").select("*").is("archived_at", null).order("due_date", { ascending: true });
+  return paginatedRows((from, to) => client.from("accounts_payable").select("*", { count: "exact" }).is("archived_at", null)
+    .order("due_date", { ascending: true }).order("id").range(from, to));
 }
 
 export async function createAccountPayable(

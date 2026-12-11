@@ -19,6 +19,7 @@ export function createSnapshotStorage(
   client: Pick<SupabaseClient, "storage">,
   source: Source,
   owner: string,
+  allowCreate = true,
 ) {
   if (!UUID.test(owner) || !["pluggy", "organizze", "pluggy-sync"].includes(source))
     throw new ImportBackupStorageError("Proprietário ou origem de backup inválido.");
@@ -28,7 +29,7 @@ export function createSnapshotStorage(
   let bucketCheck: Promise<void> | undefined;
   async function checkPrivateBucket() {
     let { data, error } = await client.storage.getBucket(IMPORT_BACKUP_BUCKET);
-    if (String(error?.statusCode) === "404") {
+    if (allowCreate && String(error?.statusCode) === "404") {
       await client.storage.createBucket(IMPORT_BACKUP_BUCKET, {
         public: false, allowedMimeTypes: ["application/json"], fileSizeLimit: 50 * 1024 * 1024,
       });
@@ -81,12 +82,12 @@ export function createSnapshotStorage(
   };
 }
 
-export async function remoteSnapshotStorage(source: Source, owner: string) {
+export async function remoteSnapshotStorage(source: Source, owner: string, allowCreate = true) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) throw new ImportBackupStorageError("Armazenamento privado não configurado.");
   const { createClient } = await import("@supabase/supabase-js");
   return createSnapshotStorage(createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  }), source, owner);
+  }), source, owner, allowCreate);
 }

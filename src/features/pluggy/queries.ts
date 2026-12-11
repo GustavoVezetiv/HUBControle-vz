@@ -17,6 +17,7 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+const strings = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 export async function loadPluggyLedger(client: AppSupabaseClient, owner: string) {
   const [rows, batches, readiness] = await Promise.all([
     allReferencePages((from, to) =>
@@ -49,6 +50,10 @@ export async function loadPluggyLedger(client: AppSupabaseClient, owner: string)
     throw new Error("Não foi possível conferir a disponibilidade da conciliação.");
   const ledger: LedgerEntry[] = rows.map((row) => {
     const metadata = record(row.mapped_data);
+    const group = record(metadata.receipt_group);
+    const receiptGroup = typeof group.id === "string" && typeof group.totalCents === "number" && typeof group.reason === "string"
+      ? { id: group.id, totalCents: group.totalCents, reason: group.reason, sourceKeys: strings(group.sourceKeys), receiptIds: strings(group.receiptIds) }
+      : undefined;
     return {
       sourceKey: String(metadata.source_key),
       origin: {
@@ -67,6 +72,7 @@ export async function loadPluggyLedger(client: AppSupabaseClient, owner: string)
         targetId: row.target_entity_id,
         updatedAt: row.updated_at,
         reviewed: metadata.reviewed === true,
+        ...(receiptGroup ? { receiptGroup } : {}),
       },
     };
   });
@@ -99,16 +105,18 @@ export function stageRows(
   categories: HubCategory[],
 ) {
   const rawByKey = new Map(snapshot.transactions.map((raw) => [`${raw.accountId}:${raw.id}`, raw]));
-  return preview.movements.map((row) => {
+  return preview.movements.flatMap((row) => {
+    const raw = rawByKey.get(`${row.accountId}:${row.id}`);
+    if (!raw) return [];
     const classification = matchRules(row.description, row.kind, rules, categories);
-    return {
+    return [{
       sourceKey: row.sourceKey,
       institution: snapshot.institution,
       itemId: snapshot.itemId,
       accountId: row.accountId,
       accountType: row.accountType,
       fetchedAt: snapshot.fetchedAt,
-      raw: rawByKey.get(`${row.accountId}:${row.id}`),
+      raw,
       categoryId: classification.categoryId,
       ownership: null,
       ruleIds: classification.ruleIds,
@@ -116,13 +124,14 @@ export function stageRows(
         row.candidates.length > 0 ||
         row.bankStatus !== "POSTED" ||
         !["expense", "income"].includes(row.kind),
-    };
+    }];
   });
 }
 
 export function unstagedRows(rows: ReturnType<typeof stageRows>, ledger: Map<string, LedgerEntry>) {
   return rows.filter((row) => {
     const entry = ledger.get(row.sourceKey);
+    if (entry && Date.parse(String(entry.latest.updatedAt)) > Date.parse(String(row.raw.updatedAt))) return false;
     // Match the existing RPC's update conditions; it remains authoritative and
     // still validates ownership/links under its transaction lock.
     return !entry || !entry.review.updatedAt ||

@@ -5,6 +5,10 @@ import type { PluggySnapshot } from "./types";
 import { institutions } from "./types";
 import { identifyBank, matchConfidence } from "../imports/bank-identity";
 import { merchantMetadata } from "./merchants";
+import { billAdjustmentLabels, classifyBillMovement } from "./bill-movement";
+import { bankEvidence, recoverBankEvidence, redactBankText } from "./bank-metadata";
+import { normalizeDescription } from "../imports/reconciliation";
+import type { LedgerEntry } from "./types";
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const object = (value: unknown): Raw =>
@@ -20,8 +24,19 @@ export function buildPluggyPreview(
   snapshot: PluggySnapshot,
   refs: References,
   history: OrganizzeHistory | null,
+  historicalEvidence?: Map<string, Raw>,
+  ledger?: Map<string, LedgerEntry>,
 ) {
   if (refs.ownerId !== snapshot.ownerId) throw new Error("Referências de outro usuário.");
+  const externalDueDates = new Map(snapshot.bills.map(({ accountId, raw }) => [
+    `${accountId}:${str(raw.id)}`, str(raw.dueDate).slice(0, 10),
+  ]));
+  const localDueDates = new Map(refs.invoices.map((invoice) => [invoice.id, invoice.due_date]));
+  const names = new Map<string, NonNullable<References["people"]>>();
+  for (const person of refs.people ?? []) {
+    const key = normalizeDescription(person.name);
+    names.set(key, [...(names.get(key) ?? []), person]);
+  }
   const accounts = snapshot.accounts.map((raw) => ({
     id: str(raw.id),
     name: str(raw.name),
@@ -33,28 +48,41 @@ export function buildPluggyPreview(
     count: snapshot.transactions.filter((row) => row.accountId === raw.id).length,
   }));
   const movements = snapshot.transactions.map((raw) => {
+    const sourceKey = `pluggy:${snapshot.itemId}:${raw.accountId}:${raw.id}`;
+    const entry = ledger?.get(sourceKey);
+    const evidence = recoverBankEvidence(raw, entry?.latest, historicalEvidence?.get(`${raw.accountId}:${raw.id}`), entry?.raw, entry?.linkedRaw);
+    const signals = bankEvidence(evidence.raw, evidence.recovered);
+    const bankMetadata = signals.metadata;
     const account = accounts.find((account) => account.id === raw.accountId);
     const credit = object(raw.creditCardMetadata);
     const amountCents = cents(raw.amount);
     const date = str(raw.date).slice(0, 10);
     const direction = str(raw.type);
+    const otherParty = direction === "CREDIT" ? bankMetadata.payer : direction === "DEBIT" ? bankMetadata.receiver : null;
+    const people = otherParty?.name ? names.get(normalizeDescription(otherParty.name)) ?? [] : [];
+    const suggestedPerson = account?.type === "BANK" && !signals.sameHolder && people.length === 1 &&
+      (otherParty?.name?.trim().split(/\s+/).length ?? 0) > 1
+      ? { ...people[0], confidence: "média" as const, reason: "Nome completo da contraparte coincide com um único cadastro do Hub. Confirme a identidade." } : null;
     const operationType = str(raw.operationType);
+    const invoiceId = str(credit.billId) || null;
+    const invoiceDueDate = invoiceId ? externalDueDates.get(`${raw.accountId}:${invoiceId}`) : null;
+    const billComponent = classifyBillMovement(raw, account?.type);
     const inPeriod =
       /^\d{4}-\d{2}-\d{2}$/.test(date) &&
       date >= snapshot.period.start &&
       date <= snapshot.period.end;
-    // Card credits include payments/refunds and must never become bank income.
     const kind =
-      operationType === "PAGAMENTO_FATURA"
+      billComponent === "payment"
         ? "invoice_payment"
-        : account?.type === "CREDIT" &&
-            (direction === "CREDIT" || ["ESTORNO", "CASHBACK"].includes(operationType))
+        : billComponent === "credit"
           ? "card_credit"
-          : direction === "DEBIT"
-            ? "expense"
-            : direction === "CREDIT"
-              ? "income"
-              : "unknown";
+          : billComponent && billComponent !== "purchase"
+            ? "card_bill_component"
+            : direction === "DEBIT"
+              ? "expense"
+              : direction === "CREDIT"
+                ? "income"
+                : "unknown";
     const eligible =
       amountCents !== null &&
       inPeriod &&
@@ -112,13 +140,32 @@ export function buildPluggyPreview(
               },
             );
             if (confidence.score === 0) return [];
+            const personMatch = Boolean(suggestedPerson && target.personId === suggestedPerson.id);
+            const personConflict = Boolean(suggestedPerson && target.personId && target.personId !== suggestedPerson.id);
+            const receiptMatch = personMatch && kind === "income" && Boolean(target.linkedReimbursement);
+            const score = personMatch ? Math.min(98, confidence.score + 25) : personConflict ? Math.min(65, confidence.score) : confidence.score;
+            const reason = confidence.reason + (personMatch ? " Nome da contraparte coincide com a pessoa vinculada." : "") +
+              (personConflict ? " A contraparte sugere outra pessoa. Confirme se houve pagamento por terceiro." : "") +
+              (receiptMatch ? " O recebimento no Hub está vinculado a reembolso." : "");
+            const targetDueDate = target.invoiceId
+              ? localDueDates.get(target.invoiceId)
+              : null;
+            const invoiceCycleConflict = Boolean(
+              invoiceDueDate && /^\d{4}-\d{2}-\d{2}$/.test(invoiceDueDate) &&
+              targetDueDate && invoiceDueDate !== targetDueDate,
+            );
             return [
               {
                 ...candidate,
                 bank,
-                confidence,
-                reason: confidence.reason,
-                description: target.description,
+                confidence: { ...confidence, score, label: score >= 85 ? "Alta" : score >= 60 ? "Média" : "Baixa", reason },
+                personMatch,
+                personConflict,
+                receiptMatch,
+                reason: invoiceCycleConflict
+                  ? "Vencimento diferente no Hub. Confira os dois ciclos antes de vincular."
+                  : reason,
+                description: redactBankText(target.description) ?? "",
                 date: target.date,
                 receivedDate: target.receivedDate ?? null,
                 amount: target.amountCents / 100,
@@ -131,6 +178,7 @@ export function buildPluggyPreview(
                 ownership: target.ownership ?? null,
                 linkedTo: target.linkedTo ?? null,
                 invoiceId: target.invoiceId ?? null,
+                invoiceCycleConflict,
               },
             ];
           })
@@ -209,10 +257,13 @@ export function buildPluggyPreview(
         }
       : null;
     const alerts: string[] = [];
+    if (people.length > 1) alerts.push("O nome da contraparte corresponde a mais de um cadastro. Confirme a pessoa.");
     if (kind === "invoice_payment")
       alerts.push(
-        "Pagamento de fatura identificado pela operação bancária; não é nova compra ou receita.",
+        "Pagamento de fatura identificado na origem. Será conferido na fatura.",
       );
+    if (billComponent && billComponent in billAdjustmentLabels)
+      alerts.push("Componente da fatura reservado à conferência do ciclo.");
     if (["PIX", "TED", "DOC", "TEF"].includes(operationType))
       alerts.push(
         `${operationType} informado pelo banco. Não comprova transferência entre contas próprias; revisar participantes na origem.`,
@@ -221,10 +272,11 @@ export function buildPluggyPreview(
       alerts.push(
         "Crédito de cartão: possível pagamento ou estorno; não é nova receita.",
       );
-    if (raw.paymentData)
-      alerts.push(
-        "Dados de pagamento disponíveis na origem. Transferência ou pagamento exige revisão; não gera despesa/receita.",
-      );
+    if (bankMetadata.paymentCoverage !== "absent" || signals.transfer) {
+      const missing = [!bankMetadata.payer && "remetente", !bankMetadata.receiver && "destinatário"].filter(Boolean);
+      if (missing.length) alerts.push(`O Pluggy não informou dados de ${missing.join(" nem de ")} nas versões disponíveis.`);
+      if (bankMetadata.recovered) alerts.push("A prévia recuperou dados adicionais do histórico desta mesma movimentação.");
+    }
     if (!inPeriod) alerts.push("Data ausente ou fora do período: somente contexto.");
     if (raw.currencyCode !== "BRL")
       alerts.push("Moeda diferente de BRL: sem comparação automática de valores.");
@@ -232,19 +284,23 @@ export function buildPluggyPreview(
       alerts.push("Movimentação não liquidada: somente prévia.");
     if (amountCents === null) alerts.push("Valor inválido: consulte o original.");
     return {
-      sourceKey: `pluggy:${snapshot.itemId}:${raw.accountId}:${raw.id}`,
+      sourceKey,
       id: str(raw.id),
-      providerId: str(raw.providerId) || null,
+      providerId: bankMetadata.providerId,
       accountId: str(raw.accountId),
       account: account?.name ?? "Conta desconhecida",
       accountType: account?.type,
       date,
-      description: str(raw.description),
-      merchantMetadata: merchantMetadata(raw, snapshot.institution),
+      description: redactBankText(raw.description) ?? "",
+      merchantMetadata: merchantMetadata(evidence.raw, snapshot.institution),
+      bankMetadata,
+      suggestedPerson,
+      explicitTransfer: account?.type === "BANK" && signals.transfer,
+      sameHolder: account?.type === "BANK" && signals.sameHolder,
       amount: typeof raw.amount === "number" ? raw.amount : null,
       direction,
       operationType,
-      requiresPaymentReview: Boolean(raw.paymentData),
+      requiresPaymentReview: signals.transfer || bankMetadata.paymentCoverage !== "absent",
       currency: str(raw.currencyCode),
       bankStatus: str(raw.status),
       category: str(raw.category) || "Sem categoria",
@@ -252,7 +308,11 @@ export function buildPluggyPreview(
       ownership: null,
       origin: "pluggy" as const,
       kind,
-      invoiceId: str(credit.billId) || null,
+      invoiceId,
+      billComponent,
+      billForecastDate: /^\d{4}-(0[1-9]|1[0-2])$/.test(str(credit.billForecastDate))
+        ? str(credit.billForecastDate)
+        : null,
       installment: credit.installmentNumber ?? null,
       installments: credit.totalInstallments ?? null,
       candidates,
@@ -288,6 +348,7 @@ export function buildPluggyPreview(
       id: str(raw.id),
       accountId,
       dueDate: str(raw.dueDate).slice(0, 10),
+      closingDate: str(raw.billClosingDate).slice(0, 10) || null,
       total: typeof raw.totalAmount === "number" ? raw.totalAmount : null,
       currency: str(raw.totalAmountCurrencyCode),
       payments: Array.isArray(raw.payments) ? raw.payments.length : 0,

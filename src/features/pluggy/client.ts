@@ -5,6 +5,38 @@ import { validatePeriod } from "../organizze/extraction";
 import type { SyncProgress } from "./sync-progress";
 
 const base = "https://api.pluggy.ai";
+const dayMs = 86_400_000;
+
+function sourceDay(value: unknown) {
+  if (typeof value !== "string") return "";
+  const day = value.slice(0, 10);
+  const date = new Date(day);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+    Number.isFinite(date.getTime()) &&
+    date.toISOString().slice(0, 10) === day
+    ? day
+    : "";
+}
+
+function creditTransactionStart(bills: Raw[], period: Period) {
+  const closingDates = [...new Set(
+    bills.map((bill) => sourceDay(bill.billClosingDate))
+      .filter((day) => day && day <= period.end),
+  )].sort().reverse();
+  if (!closingDates.length) return period.start;
+
+  const floor = new Date(Date.parse(period.end) - 119 * dayMs).toISOString().slice(0, 10);
+  if (closingDates[0] < floor) return period.start;
+
+  // A purchase on the previous closing date can belong to the next cycle.
+  // Without that boundary, use a bounded lookback before the older closing.
+  const boundary = closingDates[2] ??
+    new Date(Date.parse(closingDates[1] ?? closingDates[0]) - 40 * dayMs)
+      .toISOString().slice(0, 10);
+  const contextStart = [boundary, floor, "2000-01-01"].sort()[2];
+  return contextStart < period.start ? contextStart : period.start;
+}
+
 export const isUuid = (value: unknown): value is string =>
   typeof value === "string" &&
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
@@ -237,7 +269,22 @@ export function createPluggyReader(
       )
         throw new PluggyError("account_scope_mismatch");
       const accountId = String(account.id);
-      let query = `?${new URLSearchParams({ accountId, dateFrom: period.start, dateTo: period.end })}`;
+      let dateFrom = period.start;
+      if (account.type === "CREDIT") {
+        onProgress?.({ phase: "bills", message: `Conferindo faturas do cartão ${accountIndex + 1} de ${snapshot.accounts.length}`, percent: 20 + Math.floor(50 * accountIndex / Math.max(1, snapshot.accounts.length)) });
+        const bills = await numbered(
+          "bills",
+          new URLSearchParams({ accountId }),
+          true,
+        );
+        for (const raw of bills) {
+          if (raw.accountId !== undefined && raw.accountId !== accountId)
+            throw new PluggyError("bill_scope_mismatch");
+          snapshot.bills.push({ accountId, raw });
+        }
+        dateFrom = creditTransactionStart(bills, period);
+      }
+      let query = `?${new URLSearchParams({ accountId, dateFrom, dateTo: period.end })}`;
       const queries = new Set<string>();
       const ids = new Set<string>();
       for (let page = 1; ; page++) {
@@ -254,7 +301,13 @@ export function createPluggyReader(
           if (!row || !isUuid(row.id) || row.accountId !== accountId || ids.has(row.id))
             throw new PluggyError("transaction_scope_or_id");
           ids.add(row.id);
-          snapshot.transactions.push(row);
+          const day = dateFrom < period.start ? sourceDay(row.date) : "";
+          if (day && day < period.start) {
+            if (day < dateFrom) throw new PluggyError("transaction_scope_or_id");
+            (snapshot.invoiceContext ??= []).push(row);
+          } else {
+            snapshot.transactions.push(row);
+          }
         }
         snapshot.receipts.push({ resource: "transactions", count: body.results.length });
         onProgress?.({ phase: "transactions", message: `Movimentações: conta/cartão ${accountIndex + 1} de ${snapshot.accounts.length} · página ${page} · ${snapshot.transactions.length} registros recebidos`, percent: 20 + Math.floor(50 * accountIndex / Math.max(1, snapshot.accounts.length)) });
@@ -275,23 +328,11 @@ export function createPluggyReader(
             (key) =>
               params.has(key) &&
               (params.getAll(key).length !== 1 ||
-                params.get(key) !== (key === "dateFrom" ? period.start : period.end)),
+                params.get(key) !== (key === "dateFrom" ? dateFrom : period.end)),
           )
         )
           throw new PluggyError("unsafe_cursor");
         query = next; // Opaque cursor is forwarded exactly as provided by the official API.
-      }
-      if (account.type === "CREDIT") {
-        onProgress?.({ phase: "bills", message: `Conferindo faturas do cartão ${accountIndex + 1} de ${snapshot.accounts.length}`, percent: 20 + Math.floor(50 * accountIndex / Math.max(1, snapshot.accounts.length)) });
-        for (const raw of await numbered(
-          "bills",
-          new URLSearchParams({ accountId }),
-          true,
-        )) {
-          if (raw.accountId !== undefined && raw.accountId !== accountId)
-            throw new PluggyError("bill_scope_mismatch");
-          snapshot.bills.push({ accountId, raw });
-        }
       }
       onProgress?.({ phase: "transactions", message: `Conta/cartão ${accountIndex + 1} de ${snapshot.accounts.length} consultado`, percent: 20 + Math.floor(50 * (accountIndex + 1) / Math.max(1, snapshot.accounts.length)) });
     }

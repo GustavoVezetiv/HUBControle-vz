@@ -61,6 +61,7 @@ export const navigationGroups: NavigationGroup[] = [
       { label: "Reembolsos", href: "/dashboard/reimbursements", icon: "reimbursements", badge: "chave" },
       { label: "Parcelamentos", href: "/dashboard/installments", icon: "installments" },
       { label: "Fluxo de caixa", href: "/dashboard/cash-flow", icon: "cash-flow" },
+      { label: "Relatórios", href: "/dashboard/reports", icon: "cash-flow" },
       { label: "Plano de pagamento", href: "/dashboard/payment-plans", icon: "payment-plans" },
     ],
   },

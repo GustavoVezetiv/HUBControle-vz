@@ -63,7 +63,7 @@ export async function POST(request: Request) {
       return jsonRpcResult(id, {
         protocolVersion: negotiateMcpProtocolVersion(params.protocolVersion),
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "hub-vz", version: "1.0.0" },
+        serverInfo: { name: "hub-vz", version: "1.3.0" },
         instructions: "Hub VZ é a fonte oficial. Consultas e escritas simples autorizadas estão disponíveis. Escritas usam idempotência e auditoria; operações destrutivas ou em faturas quitadas exigem confirmação explícita na conversa.",
       });
     }
