@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { createServer } from "node:http";
 const require = createRequire(import.meta.url), root = process.cwd(), folder = resolve(root, "tmp/reports-preview");
 await mkdir(folder, { recursive: true });
-await writeFile(resolve(folder, "entry.jsx"), 'import {createRoot} from "react-dom/client";import {ReportsPage} from "@/features/reports/reports-page";createRoot(document.getElementById("root")).render(<div style={{maxWidth:1400,margin:"0 auto",padding:24}}><ReportsPage/></div>);');
+await writeFile(resolve(folder, "entry.jsx"), 'import {createRoot} from "react-dom/client";import {ReportsPage} from "@/features/reports/reports-page";createRoot(document.getElementById("root")).render(<div className="hub-shell hub-design-v2" style={{maxWidth:1400,margin:"0 auto",padding:24}}><ReportsPage/></div>);');
 await writeFile(resolve(folder, "loader.cjs"), 'const ts=require(' + JSON.stringify(require.resolve("typescript")) +
   ');module.exports=function(source){return ts.transpileModule(source,{fileName:this.resourcePath,compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2020,esModuleInterop:true}}).outputText}');
 const compiler = require("next/dist/compiled/webpack/webpack"); compiler.init();
@@ -20,7 +20,7 @@ await new Promise((ok, reject) => {
 });
 const css = await require("postcss")([require("tailwindcss")(resolve(root, "tailwind.config.ts"))])
   .process(await readFile(resolve(root, "src/app/globals.css"), "utf8"), { from: resolve(root, "src/app/globals.css") });
-await writeFile(resolve(folder, "styles.css"), css.css);
+await writeFile(resolve(folder, "styles.css"), css.css + "\n" + await readFile(resolve(root, "src/app/design-system.css"), "utf8"));
 if (process.argv.includes("--build-only")) process.exit(0);
 const now = new Date().toISOString(), today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Cuiaba" }).format(new Date());
 const base = { amountCents: 10000, outstandingCents: 0, incomeKind: "", expense: true, cash: 0,

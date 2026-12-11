@@ -51,7 +51,10 @@ export async function exportPdf(report: Report, chart?: HTMLCanvasElement | null
       doc.text(part, 18, y); y += size * .5 + 2;
     }
   }
+  doc.setFillColor(35, 35, 41); doc.rect(0, 0, 210, 36, "F");
+  doc.setTextColor(255, 255, 255);
   line("HubVZ · Relatório financeiro", 19);
+  doc.setTextColor(70, 70, 80); y = 46;
   line((report.filters.start || "Todo o histórico") + " a " + (report.filters.end || "hoje"));
   line("Gerado em " + new Date().toLocaleString("pt-BR", { timeZone: "America/Cuiaba" }));
   line("Filtros " + JSON.stringify(report.filters));
@@ -69,7 +72,8 @@ export async function exportPdf(report: Report, chart?: HTMLCanvasElement | null
     for (const row of report.groups[key]) line(row.name + " · " + money(row.expense) + " · " + row.count + " lançamentos");
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page++) {
-    doc.setPage(page); doc.setFontSize(8); doc.text(page + " / " + doc.getNumberOfPages(), 180, 290);
+    doc.setPage(page); doc.setDrawColor(225, 225, 230); doc.line(18, 283, 193, 283);
+    doc.setTextColor(105, 105, 115); doc.setFontSize(8); doc.text("HUBVZ  /  FINANCEIRO PESSOAL", 18, 290); doc.text(page + " / " + doc.getNumberOfPages(), 180, 290);
   }
   doc.save("hubvz-relatorio.pdf");
 }

@@ -68,7 +68,7 @@ export function Topbar({
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-mint-600 lg:hidden">Hub VZ</p>
             <p className="truncate text-sm font-medium text-ink-600 dark:text-slate-300">
-              {userEmail ? `Conectado como ${userEmail}` : "Sessão protegida"}
+              {userEmail ? userEmail : "Sessão protegida"}
             </p>
           </div>
         </div>

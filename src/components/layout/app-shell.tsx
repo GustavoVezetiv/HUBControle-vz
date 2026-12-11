@@ -109,7 +109,7 @@ export function AppShell({
   return (
     <SystemPreferencesProvider userId={userId}>
     <div
-      className="hub-shell min-h-screen lg:flex"
+      className="hub-shell hub-design-v2 min-h-screen lg:flex"
       data-visual-style={visualStyle}
       data-density={density}
       data-category-badge-style={categoryBadgeStyle}

@@ -6,7 +6,7 @@ const baseUrl = new URL(
 const resource = new URL("/api/mcp", baseUrl).toString();
 const accessToken = process.env.MCP_PRODUCTION_TEST_ACCESS_TOKEN?.trim();
 const expectedToolCount = Number(
-  process.env.MCP_PRODUCTION_TEST_EXPECTED_TOOL_COUNT ?? 75,
+  process.env.MCP_PRODUCTION_TEST_EXPECTED_TOOL_COUNT ?? 88,
 );
 
 const discovery = await getJson(
@@ -91,12 +91,14 @@ for (const name of [
   "hub_create_subscription",
   "hub_update_goal",
   ...importsCatalogue,
+  ...(expectedToolCount >= 88 ? ["hub_get_financial_report", "hub_get_card_identities", "hub_save_report_setting"] : []),
 ]) {
   assert.ok(toolNames.includes(name), `Ferramenta esperada ausente: ${name}`);
 }
 console.log(`PASS: ${toolNames.length} ferramentas oficiais publicadas`);
 
 for (const [name, args] of [
+  ...(expectedToolCount >= 88 ? [["hub_get_financial_report", { limit: 1 }], ["hub_get_card_identities", {}]] : []),
   ["hub_get_financial_summary", {}],
   ["hub_list_accounts", { limit: 1 }],
   ["hub_list_invoices", { limit: 1 }],

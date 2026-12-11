@@ -14,15 +14,15 @@ export function StatCard({ label, value, helper, tone = "neutral", href }: StatC
   const content = (
     <article
       className={[
-        "hub-card h-full rounded-lg border border-ink-950/10 p-5 shadow-sm",
+        "hub-card hub-stat h-full rounded-lg border border-ink-950/10 p-5 shadow-sm",
         href ? "transition hover:border-mint-500 hover:shadow-md" : "",
       ].join(" ")}
     >
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm font-medium text-ink-600 dark:text-slate-300">{label}</p>
-        <StatusBadge tone={tone}>{toneLabel[tone]}</StatusBadge>
+        {tone !== "neutral" && <StatusBadge tone={tone}>{toneLabel[tone]}</StatusBadge>}
       </div>
-      <p className="mt-4 text-2xl font-semibold tracking-tight text-ink-950 dark:text-slate-100">{value}</p>
+      <p className="mt-3 text-2xl tabular-nums font-semibold tracking-tight text-ink-950 dark:text-slate-100">{value}</p>
       <p className="mt-2 text-sm leading-6 text-ink-600 dark:text-slate-300">{helper}</p>
     </article>
   );

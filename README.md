@@ -1,5 +1,7 @@
 # Hub VZ
 
+Current release: **1.3.0**. See [release validation and design system](docs/HUB_VZ_1_3_0.md).
+
 Hub VZ is a private personal hub for finances, goals, decisions, purchases, notes and planning. The financial module is the main module and focuses on monthly payment planning, credit card invoices, reimbursements, third-party expenses, cash flow risk, and practical financial decisions.
 
 This is not intended to be a generic expense tracker. The product exists to help answer operational questions such as:
